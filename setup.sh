@@ -131,6 +131,13 @@ DEF_NOSLEEP="N"
 DEF_NO_AUTO_UPG="Y"
 [[ "$MODE_LC" == "lins" ]] && DEF_NO_AUTO_UPG="N"
 
+PHYS_NIC_COUNT=0
+for nic in /sys/class/net/*; do
+  [[ -e "$nic/device" && ! -d "$nic/wireless" ]] && PHYS_NIC_COUNT=$((PHYS_NIC_COUNT + 1))
+done
+DEF_BRIDGE="N"
+[[ "$MODE_LC" == "lino" && "$PHYS_NIC_COUNT" -ge 2 ]] && DEF_BRIDGE="Y"
+
 ask OPT_SUDO        "1) Passwordless sudo + SSH key setup (authorized_keys)" "Zero password friction for admin automation" "Lower local privilege barrier on shared hosts" Y
 ask OPT_SSH_KEYONLY "1b) Harden SSH (disable root login & password auth when key exists)" "Blocks SSH password brute-force via sshd_config.d drop-in" "Locks out password SSH if your private key is lost" N
 ask OPT_BASE        "2) Timezone ($LIN_TZ) + basic CLI toolkit (curl/git/vim/htop/tmux/jq/rg/fd/ncdu/rsync)" "Ready-to-use ops environment" "Adds ~60-120MB packages" Y
@@ -141,10 +148,13 @@ ask OPT_JOURNAL     "5) Cap systemd-journald size (64MB; volatile on LinO)" "Pre
 ask OPT_BLOAT       "6) Disable unused background services (bluetooth/cups/avahi/ModemManager)" "Lower RAM and fewer idle processes" "Disables printing, mDNS, Bluetooth if used" Y
 ask OPT_FLASH       "7) Flash/small-disk optimizations (disable swap)" "Reduces writes on Optane/eMMC/SD drives" "Higher OOM risk on low-RAM hosts" "$DEF_VOLATILE"
 ask OPT_OVERLAY     "7b) Enable overlayroot read-only root (tmpfs overlay, like WinO UWF)" "Protects root disk from writes; clean state on reboot" "All root changes are lost on reboot until disabled" N
+ask OPT_BRIDGE      "7c) Bridge all wired NICs into br0 (detected ${PHYS_NIC_COUNT} wired NICs, switch/AP bridge via systemd-networkd)" "Turns multi-port boxes (e.g. N5105) into a transparent L2 switch/bridge with DHCP on br0" "Takes effect after reboot; replaces /etc/network/interfaces wired config" "$DEF_BRIDGE"
 ask_choice OPT_DESKTOP "8) Optional Desktop Environment (none / xfce / kde)" "XFCE (~1.2GB, ultra-light); KDE (~2.5GB, native 150% scaling)" "Adds GUI disk/RAM footprint vs headless (~0MB)" "none,xfce,kde" "$DEF_DESKTOP"
 OPT_GUI_ZH="N"
 OPT_BROWSER="N"
+OPT_AUTOLOGIN="N"
 if [[ "$OPT_DESKTOP" != "none" ]]; then
+  ask OPT_AUTOLOGIN "8a) Auto-login GUI as $LIN_USER (X11 session on KDE + disable KDE lock/screen blanking)" "Matches WinW zero-login desktop experience and stable VMware clipboard" "Skips graphical login password prompt" Y
   ask OPT_GUI_ZH    "8b) Chinese Fonts + Fcitx5 IME (fonts-noto-cjk + fcitx5-chinese-addons)" "Clean CJK rendering and lightweight Shuangpin/Pinyin IME" "Adds ~200-300MB disk" Y
   ask OPT_BROWSER   "8c) Install Chromium Browser" "Ready-to-use GUI web browser from official Debian repo" "Adds ~350-450MB disk" Y
 fi
@@ -156,7 +166,7 @@ ask OPT_UPGRADE     "12) Run apt full-upgrade and clean apt cache" "Up-to-date p
 
 echo
 echo "Plan: Sudo=$OPT_SUDO KeyOnly=$OPT_SSH_KEYONLY Base=$OPT_BASE Mirror=$OPT_MIRROR Sysctl=$OPT_SYSCTL NoSleep=$OPT_NOSLEEP"
-echo "      Journal=$OPT_JOURNAL Bloat=$OPT_BLOAT Flash=$OPT_FLASH Overlay=$OPT_OVERLAY Desktop=$OPT_DESKTOP GuiZh=$OPT_GUI_ZH Browser=$OPT_BROWSER VMTools=$OPT_VMTOOLS NoUU=$OPT_NO_UU UFW=$OPT_UFW Container=$OPT_CONTAINER Upgrade=$OPT_UPGRADE"
+echo "      Journal=$OPT_JOURNAL Bloat=$OPT_BLOAT Flash=$OPT_FLASH Overlay=$OPT_OVERLAY Bridge=$OPT_BRIDGE Desktop=$OPT_DESKTOP AutoLogin=$OPT_AUTOLOGIN GuiZh=$OPT_GUI_ZH Browser=$OPT_BROWSER VMTools=$OPT_VMTOOLS NoUU=$OPT_NO_UU UFW=$OPT_UFW Container=$OPT_CONTAINER Upgrade=$OPT_UPGRADE"
 
 export DEBIAN_FRONTEND=noninteractive
 
@@ -298,18 +308,91 @@ if [[ "$OPT_OVERLAY" == "Y" ]]; then
   fi
 fi
 
+if [[ "$OPT_BRIDGE" == "Y" ]]; then
+  echo "  Configuring multi-NIC L2 bridge br0 via systemd-networkd (effective after reboot)..."
+  mkdir -p /etc/systemd/network
+  cat << 'EOF' > /etc/systemd/network/10-br0.netdev
+[NetDev]
+Name=br0
+Kind=bridge
+
+[Bridge]
+STP=yes
+EOF
+  cat << 'EOF' > /etc/systemd/network/20-br0-ports.network
+[Match]
+Type=ether
+Name=!br* !docker* !veth* !virbr* !tailscale* !wg* !lo
+
+[Network]
+Bridge=br0
+EOF
+  cat << 'EOF' > /etc/systemd/network/30-br0.network
+[Match]
+Name=br0
+
+[Network]
+DHCP=yes
+EOF
+  if [[ -f /etc/network/interfaces ]]; then
+    backup_once /etc/network/interfaces
+    cat << 'EOF' > /etc/network/interfaces
+# Managed by OponLin (systemd-networkd br0 bridge; original backed up in /var/backups/oponlin)
+source /etc/network/interfaces.d/*
+auto lo
+iface lo inet loopback
+EOF
+  fi
+  systemctl enable systemd-networkd >/dev/null 2>&1 || true
+  systemctl disable networking >/dev/null 2>&1 || true
+fi
+
 # [8/12] Optional Desktop Environment + VMware Tools
-echo "[8/12] Desktop ($OPT_DESKTOP / GuiZh=$OPT_GUI_ZH / Browser=$OPT_BROWSER) + open-vm-tools ($OPT_VMTOOLS)"
+echo "[8/12] Desktop ($OPT_DESKTOP / AutoLogin=$OPT_AUTOLOGIN / GuiZh=$OPT_GUI_ZH / Browser=$OPT_BROWSER) + open-vm-tools ($OPT_VMTOOLS)"
 if [[ "$OPT_DESKTOP" != "none" ]]; then
   apt-get update -qq
   if [[ "$OPT_DESKTOP" == "xfce" ]]; then
     apt-get install -y -qq --no-install-recommends \
       xorg lightdm xfce4 xfce4-terminal mousepad thunar-archive-plugin dbus-x11 >/dev/null
     systemctl set-default graphical.target >/dev/null 2>&1 || true
+    if [[ "$OPT_AUTOLOGIN" == "Y" && -n "$LIN_USER" ]]; then
+      mkdir -p /etc/lightdm/lightdm.conf.d
+      cat << EOF > /etc/lightdm/lightdm.conf.d/90-oponlin.conf
+[Seat:*]
+autologin-user=$LIN_USER
+autologin-user-timeout=0
+EOF
+    fi
   elif [[ "$OPT_DESKTOP" == "kde" ]]; then
     apt-get install -y -qq --no-install-recommends \
       xorg sddm kde-plasma-desktop dolphin konsole kate plasma-nm >/dev/null
     systemctl set-default graphical.target >/dev/null 2>&1 || true
+    if [[ "$OPT_AUTOLOGIN" == "Y" && -n "$LIN_USER" ]]; then
+      mkdir -p /etc/sddm.conf.d
+      cat << EOF > /etc/sddm.conf.d/90-oponlin.conf
+[Autologin]
+User=$LIN_USER
+Session=plasmax11
+EOF
+    fi
+    if [[ "$OPT_NOSLEEP" == "Y" && -n "$LIN_USER" ]] && id "$LIN_USER" >/dev/null 2>&1; then
+      USER_HOME="$(getent passwd "$LIN_USER" | cut -d: -f6)"
+      mkdir -p "$USER_HOME/.config"
+      cat << 'EOF' > "$USER_HOME/.config/kscreenlockerrc"
+[Daemon]
+Autolock=false
+LockOnResume=false
+EOF
+      cat << 'EOF' > "$USER_HOME/.config/powerdevilrc"
+[AC][Display]
+TurnOffDisplayWhenIdle=false
+DimDisplayWhenIdle=false
+
+[AC][SuspendAndShutdown]
+AutoSuspendAction=0
+EOF
+      chown -R "$LIN_USER:$LIN_USER" "$USER_HOME/.config/kscreenlockerrc" "$USER_HOME/.config/powerdevilrc"
+    fi
   fi
   if [[ "$OPT_GUI_ZH" == "Y" ]]; then
     apt-get install -y -qq --no-install-recommends \

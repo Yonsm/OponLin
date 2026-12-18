@@ -4,8 +4,8 @@
 
 ## 命名约定（LinO / LinW / LinS）
 
-- **`LinO`**：Optane / 小盘低功耗版（默认易失性 `journald`、关闭 swap、禁休眠，可选 `overlayroot` 只读根）
-- **`LinW`**：VMware VM（Apple Silicon VMware Fusion ARM64 虚拟机版，默认 `open-vm-tools`、禁休眠与控制台永不熄屏）
+- **`LinO`**：Optane / 小盘低功耗版（默认易失性 `journald`、关闭 swap、禁休眠，多网口主机默认启用 `br0` 二层网桥，可选 `overlayroot` 只读根）
+- **`LinW`**：VMware VM（Apple Silicon VMware Fusion ARM64 虚拟机版，默认 KDE Plasma + 自动登录/永不熄屏 + `open-vm-tools` + 3D 加速）
 - **`LinS`**：Standard（通用物理机 / VPS 版，默认保留安全自动更新）
 
 ## 文件清单

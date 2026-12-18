@@ -205,6 +205,8 @@ if [[ -n "${LINW_VM_DIR:-}" && ! -d "$LINW_VM_DIR" && -x "$VDISK_MGR" ]]; then
   VM_MEM_MB="${LINW_MEM_MB:-$(( ((HOST_MEM_MB / 3 + 1024) / 2048) * 2048 ))}"
   (( VM_MEM_MB < 4096 )) && VM_MEM_MB=4096
   (( VM_MEM_MB > 16384 )) && VM_MEM_MB=16384
+  VM_VRAM_KB=4194304
+  (( VM_MEM_MB >= 12288 )) && VM_VRAM_KB=8388608
   VM_DISK_GB="${LINW_DISK_GB:-60}"
   VM_UUID=$(python3 -c 'import uuid; b=uuid.uuid4().bytes; print("52 "+" ".join(f"{x:02x}" for x in b[1:8])+"-"+" ".join(f"{x:02x}" for x in b[8:16]))')
 
@@ -238,6 +240,9 @@ DESCEOF
 .encoding = "UTF-8"
 config.version = "8"
 virtualHW.version = "22"
+mks.enable3d = "TRUE"
+svga.graphicsMemoryKB = "$VM_VRAM_KB"
+gui.fitGuestUsingNativeDisplayResolution = "TRUE"
 mainMem.useNamedFile = "FALSE"
 pciBridge4.present = "TRUE"
 pciBridge4.virtualDev = "pcieRootPort"
