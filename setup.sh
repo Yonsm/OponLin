@@ -366,7 +366,7 @@ EOF
     fi
   elif [[ "$OPT_DESKTOP" == "kde" ]]; then
     apt-get install -y -qq --no-install-recommends \
-      xorg sddm kde-plasma-desktop kwin-x11 dolphin konsole kate plasma-nm >/dev/null
+      xorg sddm kde-plasma-desktop kwin-x11 systemsettings kscreen dolphin konsole kate plasma-nm >/dev/null
     systemctl set-default graphical.target >/dev/null 2>&1 || true
     if [[ "$OPT_AUTOLOGIN" == "Y" && -n "$LIN_USER" ]]; then
       KDE_SESSION="plasma"
@@ -426,6 +426,18 @@ for cid in ids:
         s = re.sub(rf'(?ms)^\[Containments\]\[{cid}\]\[Wallpaper\]\[org\.kde\.color\]\[General\]\n.*?(?=\n\[|\Z)', f'{sec}\nColor=29,153,243\n', s)
     else:
         s = s.rstrip('\n') + f'\n\n{sec}\nColor=29,153,243\n'
+m = re.search(r'(?m)^\[Containments\]\[(\d+)\]\[Applets\]\[(\d+)\]\n(?:[^\[]*?)plugin=org\.kde\.plasma\.icontasks\b', s)
+if m:
+    c, a = m.group(1), m.group(2)
+    sec = f'[Containments][{c}][Applets][{a}][Configuration][General]'
+    val = 'launchers=applications:systemsettings.desktop,preferred://filemanager,applications:org.kde.konsole.desktop,preferred://browser'
+    if sec in s:
+        if re.search(rf'(?ms)^\[Containments\]\[{c}\]\[Applets\]\[{a}\]\[Configuration\]\[General\]\n.*?^launchers=', s):
+            s = re.sub(r'(?m)^launchers=.*', val, s)
+        else:
+            s = s.replace(sec, f'{sec}\n{val}', 1)
+    else:
+        s = s.rstrip('\n') + f'\n\n{sec}\n{val}\n'
 with open(p, 'w', encoding='utf-8') as f:
     f.write(s)
 PY
