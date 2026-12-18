@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # ============================================================
 #  OponLin setup.sh - Universal Debian/Ubuntu post-install
-#    LinO (Optane/Small) : common + flash-friendly + volatile journal
-#    LinW (VMware VM)    : common + open-vm-tools
+#    LinO (Optane/Small) : common + flash-friendly + volatile journal + optional overlayroot
+#    LinW (VMware VM)    : common + open-vm-tools + no-sleep/no-blank
 #    LinS (Standard/VPS) : common only
 #  Run as root (or via sudo). Args: -y/--yes, --mode LinO|LinW|LinS
 # ============================================================
@@ -31,6 +31,7 @@ fi
 SD="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 HOST_NOW="$(hostname -s 2>/dev/null || echo LinS)"
 [[ -z "$MODE" ]] && MODE="$HOST_NOW"
+MODE_LC="$(printf '%s' "$MODE" | tr '[:upper:]' '[:lower:]')"
 
 # Defaults (replaced by build.sh when packaged, or overridden by config.env)
 LIN_USER="__USER__"
@@ -63,6 +64,15 @@ if ! command -v apt-get >/dev/null 2>&1; then
   exit 1
 fi
 
+BACKUP_DIR="/var/backups/oponlin"
+backup_once() {
+  local src="$1"
+  [[ -f "$src" ]] || return 0
+  mkdir -p "$BACKUP_DIR"
+  local dst="$BACKUP_DIR/$(echo "${src#/}" | tr '/' '_').orig"
+  [[ -f "$dst" ]] || cp -p "$src" "$dst"
+}
+
 SKIP_ASK="$AUTO"
 ask() {
   local var="$1" title="$2" pro="$3" con="$4" def="$5" ans=""
@@ -91,63 +101,76 @@ echo "Machine: $HOST_NOW (Mode: $MODE, OS: $OS_ID $OS_VER $OS_CODENAME, Arch: $(
 DEF_MIRROR="N"
 [[ -n "$LIN_MIRROR" ]] && DEF_MIRROR="Y"
 DEF_VOLATILE="N"
-[[ "${MODE,,}" == "lino" ]] && DEF_VOLATILE="Y"
+[[ "$MODE_LC" == "lino" ]] && DEF_VOLATILE="Y"
 DEF_VMTOOLS="N"
-[[ "${MODE,,}" == "linw" ]] && DEF_VMTOOLS="Y"
+[[ "$MODE_LC" == "linw" ]] && DEF_VMTOOLS="Y"
+DEF_NOSLEEP="N"
+[[ "$MODE_LC" == "linw" || "$MODE_LC" == "lino" ]] && DEF_NOSLEEP="Y"
 DEF_NO_AUTO_UPG="Y"
-[[ "${MODE,,}" == "lins" ]] && DEF_NO_AUTO_UPG="N"
+[[ "$MODE_LC" == "lins" ]] && DEF_NO_AUTO_UPG="N"
 
-ask OPT_SUDO     "1) Passwordless sudo + SSH key setup (authorized_keys)" "Zero password friction for admin automation" "Lower local privilege barrier on shared hosts" Y
-ask OPT_BASE     "2) Timezone ($LIN_TZ) + basic CLI toolkit (curl/git/vim/htop/tmux/jq/rsync)" "Ready-to-use ops environment" "Adds ~50-100MB packages" Y
-ask OPT_MIRROR   "3) Switch APT mirror (${LIN_MIRROR:-official})" "Faster package downloads in China" "Overwrites default mirror URLs" "$DEF_MIRROR"
-ask OPT_SYSCTL   "4) Sysctl tuning (BBR + fq, inotify watches, lower swappiness)" "Better TCP throughput and dev ergonomics" "Modifies kernel network defaults" Y
-ask OPT_JOURNAL  "5) Cap systemd-journald size (64MB; volatile on LinO)" "Prevents log bloat and SSD writes" "Shorter persistent log retention" Y
-ask OPT_BLOAT    "6) Disable unused background services (bluetooth/cups/avahi/ModemManager)" "Lower RAM and fewer idle processes" "Disables printing, mDNS, Bluetooth if used" Y
-ask OPT_FLASH    "7) Flash/small-disk optimizations (noatime hint + disable swap)" "Reduces writes on Optane/eMMC/SD drives" "Higher OOM risk on low-RAM hosts" "$DEF_VOLATILE"
-ask OPT_VMTOOLS  "8) Install open-vm-tools (for VMware Fusion/ESXi)" "Clean shutdown, IP reporting, time sync" "Unnecessary on physical hardware" "$DEF_VMTOOLS"
-ask OPT_NO_UU    "9) Disable unattended-upgrades" "Prevents surprise background apt locks/reboots" "No automatic security patches" "$DEF_NO_AUTO_UPG"
-ask OPT_UFW      "10) Enable UFW firewall (allow OpenSSH only)" "Blocks unsolicited inbound traffic" "May block LAN/dev service ports until allowed" N
-ask OPT_DOCKER   "11) Install Docker Engine (official get.docker.com script)" "Ready for containers" "Adds ~400MB disk and daemon overhead" N
-ask OPT_UPGRADE  "12) Run apt full-upgrade and clean apt cache" "Up-to-date packages and reclaimed cache" "Requires internet and takes 1-3 min" Y
+ask OPT_SUDO        "1) Passwordless sudo + SSH key setup (authorized_keys)" "Zero password friction for admin automation" "Lower local privilege barrier on shared hosts" Y
+ask OPT_SSH_KEYONLY "1b) Harden SSH (disable root login & password auth when key exists)" "Blocks SSH password brute-force via sshd_config.d drop-in" "Locks out password SSH if your private key is lost" N
+ask OPT_BASE        "2) Timezone ($LIN_TZ) + basic CLI toolkit (curl/git/vim/htop/tmux/jq/rsync)" "Ready-to-use ops environment" "Adds ~50-100MB packages" Y
+ask OPT_MIRROR      "3) Switch APT mirror (${LIN_MIRROR:-official})" "Faster package downloads in China" "Overwrites default mirror URLs (originals backed up)" "$DEF_MIRROR"
+ask OPT_SYSCTL      "4) Sysctl tuning (BBR + fq, inotify watches, lower swappiness)" "Better TCP throughput and dev ergonomics" "Modifies kernel network defaults" Y
+ask OPT_NOSLEEP     "4b) Disable sleep/suspend & console blanking (consoleblank=0)" "Prevents VM/server sleep interrupts and black console" "Higher idle power on battery laptops" "$DEF_NOSLEEP"
+ask OPT_JOURNAL     "5) Cap systemd-journald size (64MB; volatile on LinO)" "Prevents log bloat and SSD writes" "Shorter persistent log retention" Y
+ask OPT_BLOAT       "6) Disable unused background services (bluetooth/cups/avahi/ModemManager)" "Lower RAM and fewer idle processes" "Disables printing, mDNS, Bluetooth if used" Y
+ask OPT_FLASH       "7) Flash/small-disk optimizations (disable swap)" "Reduces writes on Optane/eMMC/SD drives" "Higher OOM risk on low-RAM hosts" "$DEF_VOLATILE"
+ask OPT_OVERLAY     "7b) Enable overlayroot read-only root (tmpfs overlay, like WinO UWF)" "Protects root disk from writes; clean state on reboot" "All root changes are lost on reboot until disabled" N
+ask OPT_VMTOOLS     "8) Install open-vm-tools (for VMware Fusion/ESXi)" "Clean shutdown, IP reporting, time sync" "Unnecessary on physical hardware" "$DEF_VMTOOLS"
+ask OPT_NO_UU       "9) Disable unattended-upgrades" "Prevents surprise background apt locks/reboots" "No automatic security patches" "$DEF_NO_AUTO_UPG"
+ask OPT_UFW         "10) Enable UFW firewall (allow OpenSSH only)" "Blocks unsolicited inbound traffic" "May block LAN/dev service ports until allowed" N
+ask OPT_DOCKER      "11) Install Docker Engine (official get.docker.com script)" "Ready for containers" "Adds ~400MB disk and daemon overhead" N
+ask OPT_UPGRADE     "12) Run apt full-upgrade and clean apt cache" "Up-to-date packages and reclaimed cache" "Requires internet and takes 1-3 min" Y
 
 echo
-echo "Plan: Sudo=$OPT_SUDO Base=$OPT_BASE Mirror=$OPT_MIRROR Sysctl=$OPT_SYSCTL Journal=$OPT_JOURNAL Bloat=$OPT_BLOAT"
-echo "      Flash=$OPT_FLASH VMTools=$OPT_VMTOOLS NoUU=$OPT_NO_UU UFW=$OPT_UFW Docker=$OPT_DOCKER Upgrade=$OPT_UPGRADE"
+echo "Plan: Sudo=$OPT_SUDO KeyOnly=$OPT_SSH_KEYONLY Base=$OPT_BASE Mirror=$OPT_MIRROR Sysctl=$OPT_SYSCTL NoSleep=$OPT_NOSLEEP"
+echo "      Journal=$OPT_JOURNAL Bloat=$OPT_BLOAT Flash=$OPT_FLASH Overlay=$OPT_OVERLAY VMTools=$OPT_VMTOOLS NoUU=$OPT_NO_UU UFW=$OPT_UFW Docker=$OPT_DOCKER Upgrade=$OPT_UPGRADE"
 
 export DEBIAN_FRONTEND=noninteractive
 
-# [1/12] Passwordless sudo + SSH authorized_keys
+# [1/12] Passwordless sudo + SSH keys + optional SSH hardening drop-in
 echo
-echo "[1/12] Sudo + SSH keys ($OPT_SUDO)"
+echo "[1/12] Sudo + SSH ($OPT_SUDO / KeyOnly=$OPT_SSH_KEYONLY)"
+USER_AUTH_KEYS=""
 if [[ "$OPT_SUDO" == "Y" && -n "$LIN_USER" ]] && id "$LIN_USER" >/dev/null 2>&1; then
   echo "$LIN_USER ALL=(ALL) NOPASSWD:ALL" > /etc/sudoers.d/90-oponlin
   chmod 0440 /etc/sudoers.d/90-oponlin
+  USER_HOME="$(getent passwd "$LIN_USER" | cut -d: -f6)"
+  USER_AUTH_KEYS="$USER_HOME/.ssh/authorized_keys"
   if [[ -f "$SD/authorized_keys" ]]; then
-    USER_HOME="$(getent passwd "$LIN_USER" | cut -d: -f6)"
     mkdir -p "$USER_HOME/.ssh"
-    cp "$SD/authorized_keys" "$USER_HOME/.ssh/authorized_keys"
+    cp "$SD/authorized_keys" "$USER_AUTH_KEYS"
     chmod 700 "$USER_HOME/.ssh"
-    chmod 600 "$USER_HOME/.ssh/authorized_keys"
+    chmod 600 "$USER_AUTH_KEYS"
     chown -R "$LIN_USER:$LIN_USER" "$USER_HOME/.ssh"
   fi
 fi
 
-# [2/12] APT mirror (optional)
+# [2/12] APT mirror (optional, idempotent with backups outside /etc/apt)
 echo "[2/12] APT mirror ($OPT_MIRROR)"
 if [[ "$OPT_MIRROR" == "Y" && -n "$LIN_MIRROR" ]]; then
   MIRROR_BASE="${LIN_MIRROR%/}"
   if [[ "$OS_ID" == "debian" ]]; then
     for f in /etc/apt/sources.list /etc/apt/sources.list.d/debian.sources; do
-      [[ -f "$f" ]] && sed -i.bak -E "s|https?://(deb|security)\.debian\.org|${MIRROR_BASE}|g" "$f"
+      if [[ -f "$f" ]]; then
+        backup_once "$f"
+        sed -i -E "s|https?://(deb|security)\.debian\.org|${MIRROR_BASE}|g" "$f"
+      fi
     done
   elif [[ "$OS_ID" == "ubuntu" ]]; then
     for f in /etc/apt/sources.list /etc/apt/sources.list.d/ubuntu.sources; do
-      [[ -f "$f" ]] && sed -i.bak -E "s|https?://([a-z0-9-]+\.)?(archive|security|ports)\.ubuntu\.com|${MIRROR_BASE}|g" "$f"
+      if [[ -f "$f" ]]; then
+        backup_once "$f"
+        sed -i -E "s|https?://([a-z0-9-]+\.)?(archive|security|ports)\.ubuntu\.com|${MIRROR_BASE}|g" "$f"
+      fi
     done
   fi
 fi
 
-# [3/12] Timezone + base CLI tools
+# [3/12] Timezone + base CLI tools + SSH drop-in
 echo "[3/12] Timezone + base CLI toolkit ($OPT_BASE)"
 if [[ "$OPT_BASE" == "Y" ]]; then
   if command -v timedatectl >/dev/null 2>&1 && [[ -f "/usr/share/zoneinfo/$LIN_TZ" ]]; then
@@ -159,8 +182,22 @@ if [[ "$OPT_BASE" == "Y" ]]; then
   systemctl enable --now ssh >/dev/null 2>&1 || systemctl enable --now sshd >/dev/null 2>&1 || true
 fi
 
-# [4/12] Sysctl tuning
-echo "[4/12] Sysctl tuning ($OPT_SYSCTL)"
+if [[ "$OPT_SSH_KEYONLY" == "Y" && -d /etc/ssh ]]; then
+  mkdir -p /etc/ssh/sshd_config.d
+  if [[ -n "$USER_AUTH_KEYS" && -s "$USER_AUTH_KEYS" ]]; then
+    cat << 'EOF' > /etc/ssh/sshd_config.d/90-oponlin.conf
+PermitRootLogin no
+PubkeyAuthentication yes
+PasswordAuthentication no
+EOF
+    systemctl reload ssh >/dev/null 2>&1 || systemctl reload sshd >/dev/null 2>&1 || true
+  else
+    echo "  [WARN] Skipped PasswordAuthentication=no because $USER_AUTH_KEYS is missing or empty."
+  fi
+fi
+
+# [4/12] Sysctl tuning + no-sleep / no-console-blank
+echo "[4/12] Sysctl ($OPT_SYSCTL) + NoSleep ($OPT_NOSLEEP)"
 if [[ "$OPT_SYSCTL" == "Y" ]]; then
   cat << 'EOF' > /etc/sysctl.d/90-oponlin.conf
 net.core.default_qdisc = fq
@@ -169,6 +206,15 @@ fs.inotify.max_user_watches = 524288
 vm.swappiness = 10
 EOF
   sysctl --system >/dev/null 2>&1 || true
+fi
+
+if [[ "$OPT_NOSLEEP" == "Y" ]]; then
+  systemctl mask sleep.target suspend.target hibernate.target hybrid-sleep.target >/dev/null 2>&1 || true
+  if [[ -f /etc/default/grub ]] && ! grep -q 'consoleblank=0' /etc/default/grub; then
+    backup_once /etc/default/grub
+    sed -i -E 's/^(GRUB_CMDLINE_LINUX_DEFAULT="[^"]*)"/\1 consoleblank=0"/' /etc/default/grub
+    command -v update-grub >/dev/null 2>&1 && update-grub >/dev/null 2>&1 || true
+  fi
 fi
 
 # [5/12] Journald cap
@@ -201,14 +247,26 @@ if [[ "$OPT_BLOAT" == "Y" ]]; then
   done
 fi
 
-# [7/12] Flash / small-disk optimization
-echo "[7/12] Flash/small-disk optimizations ($OPT_FLASH)"
+# [7/12] Flash / small-disk optimization + optional overlayroot
+echo "[7/12] Flash ($OPT_FLASH) + OverlayRoot ($OPT_OVERLAY)"
 if [[ "$OPT_FLASH" == "Y" ]]; then
   swapoff -a >/dev/null 2>&1 || true
   if [[ -f /etc/fstab ]]; then
-    sed -i.bak -E 's|^([^#].*[[:space:]]+swap[[:space:]].*)|# \1|' /etc/fstab
+    backup_once /etc/fstab
+    sed -i -E 's|^([^#].*[[:space:]]+swap[[:space:]].*)|# \1|' /etc/fstab
   fi
   echo "  Tip: add 'noatime' to root mount options in /etc/fstab if using SD/Optane/eMMC."
+fi
+
+if [[ "$OPT_OVERLAY" == "Y" ]]; then
+  apt-get update -qq
+  if apt-get install -y -qq overlayroot >/dev/null 2>&1; then
+    backup_once /etc/overlayroot.conf
+    echo 'overlayroot="tmpfs:swap=1,recurse=0"' > /etc/overlayroot.local.conf
+    echo "  overlayroot configured (takes effect after reboot)."
+  else
+    echo "  [WARN] overlayroot package unavailable in current APT repos; skipped."
+  fi
 fi
 
 # [8/12] VMware Tools
@@ -246,7 +304,7 @@ if [[ "$OPT_DOCKER" == "Y" ]] && ! command -v docker >/dev/null 2>&1; then
   fi
 fi
 
-# [12/12] Upgrade + cleanup
+# [12/12] Upgrade + safe cleanup
 echo "[12/12] Upgrade + cleanup ($OPT_UPGRADE)"
 if [[ "$OPT_UPGRADE" == "Y" ]]; then
   apt-get update -qq
@@ -254,7 +312,7 @@ if [[ "$OPT_UPGRADE" == "Y" ]]; then
   apt-get autoremove -y -qq
 fi
 apt-get clean -qq
-rm -rf /var/lib/apt/lists/* /tmp/*
+rm -rf /var/lib/apt/lists/*
 
 echo
-echo "Done. Reboot recommended if kernel or open-vm-tools updated."
+echo "Done. Reboot recommended if kernel, grub, overlayroot, or open-vm-tools updated."

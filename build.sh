@@ -2,11 +2,71 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
+DO_FETCH=0
+DO_FETCH_CLOUD=0
+USE_CLOUD=0
+SERVE_PRESEED=0
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --fetch) DO_FETCH=1; shift ;;
+    --fetch-cloud) DO_FETCH_CLOUD=1; shift ;;
+    --cloud) USE_CLOUD=1; shift ;;
+    --serve-preseed) SERVE_PRESEED=1; shift ;;
+    -h|--help)
+      cat << 'EOF'
+Usage: ./build.sh [options]
+  --fetch          Download latest official Debian arm64 netinst ISO into LINW_ISO_DIR + SHA256 verify
+  --fetch-cloud    Download latest official Debian 13 generic arm64 raw cloud image + SHA512 verify
+  --cloud          Build LinW.vmwarevm from Debian cloud raw image + NoCloud cidata ISO (fast boot)
+  --serve-preseed  Serve rendered preseed.cfg over local HTTP (port 8765) for netinst unattended install
+EOF
+      exit 0
+      ;;
+    *) echo "Unknown argument: $1" >&2; exit 1 ;;
+  esac
+done
+
 set -a
+# shellcheck disable=SC1091
 source config.example.env
+# shellcheck disable=SC1091
 [[ -f config.env ]] && source config.env
 export STAGE="/tmp/oponlin_stage"
 set +a
+
+LINW_ISO_DIR="${LINW_ISO_DIR:-/Volumes/USR/Downloads/Linux}"
+mkdir -p "$LINW_ISO_DIR"
+
+# Optional: download latest official Debian arm64 netinst ISO + SHA256 verify
+if [[ "$DO_FETCH" == "1" ]]; then
+  BASE="https://cdimage.debian.org/debian-cd/current/arm64/iso-cd"
+  SUMS=$(curl -fsSL "$BASE/SHA256SUMS")
+  LINE=$(printf '%s\n' "$SUMS" | awk '/arm64-netinst\.iso$/{print; exit}')
+  EXPECTED=$(printf '%s' "$LINE" | awk '{print $1}')
+  ISO_NAME=$(printf '%s' "$LINE" | awk '{print $2}')
+  [[ -n "$ISO_NAME" && -n "$EXPECTED" ]] || { echo "Failed to resolve latest Debian arm64 netinst ISO." >&2; exit 1; }
+  echo "Fetching $ISO_NAME ..."
+  curl -fL -C - --progress-bar -o "$LINW_ISO_DIR/$ISO_NAME" "$BASE/$ISO_NAME"
+  (cd "$LINW_ISO_DIR" && printf '%s  %s\n' "$EXPECTED" "$ISO_NAME" | shasum -a 256 -c -)
+  ls -lh "$LINW_ISO_DIR/$ISO_NAME"
+fi
+
+# Optional: download latest official Debian 13 trixie generic arm64 raw cloud image + SHA512 verify
+if [[ "$DO_FETCH_CLOUD" == "1" ]]; then
+  BASE="https://cloud.debian.org/images/cloud/trixie/latest"
+  IMG_NAME="debian-13-generic-arm64.raw"
+  EXPECTED=$(curl -fsSL "$BASE/SHA512SUMS" | awk -v f="$IMG_NAME" '$2==f{print $1; exit}')
+  [[ -n "$EXPECTED" ]] || { echo "Failed to resolve $IMG_NAME checksum." >&2; exit 1; }
+  echo "Fetching $IMG_NAME ..."
+  curl -fL -C - --progress-bar -o "$LINW_ISO_DIR/$IMG_NAME" "$BASE/$IMG_NAME"
+  (cd "$LINW_ISO_DIR" && printf '%s  %s\n' "$EXPECTED" "$IMG_NAME" | shasum -a 512 -c -)
+  ls -lh "$LINW_ISO_DIR/$IMG_NAME"
+fi
+
+# Resolve LINW_SRC_ISO=auto -> latest debian-*-arm64-netinst.iso in LINW_ISO_DIR
+if [[ -z "${LINW_SRC_ISO:-}" || "${LINW_SRC_ISO}" == "auto" ]]; then
+  LINW_SRC_ISO=$(find "$LINW_ISO_DIR" -maxdepth 1 -name 'debian-*-arm64-netinst.iso' 2>/dev/null | sort -V | tail -n 1 || true)
+fi
 
 cleanup() {
   rm -rf "$STAGE" /tmp/oponlin_linw.iso
@@ -15,7 +75,17 @@ trap cleanup EXIT
 cleanup
 mkdir -p "$STAGE"
 
-# 1. 渲染 setup.sh 与 preseed.cfg
+# 1. 汇总可插拔 SSH_KEYS -> authorized_keys
+if [[ -n "${SSH_KEYS:-}" ]]; then
+  : > "$STAGE/authorized_keys"
+  for kp in $SSH_KEYS; do
+    kp="${kp/#\~/$HOME}"
+    [[ -f "$kp" ]] && awk 'NF' "$kp" >> "$STAGE/authorized_keys"
+  done
+  [[ ! -s "$STAGE/authorized_keys" ]] && rm -f "$STAGE/authorized_keys"
+fi
+
+# 2. 渲染 setup.sh、preseed.cfg 与 NoCloud cloud-init (user-data / meta-data)
 python3 - << 'PY'
 import os
 from urllib.parse import urlparse
@@ -26,12 +96,18 @@ mirror_host = urlparse(mirror).netloc if mirror else 'deb.debian.org'
 if not mirror_host:
     mirror_host = mirror.split('/')[0] if mirror else 'deb.debian.org'
 
+user = os.environ.get('LIN_USER', 'admin')
+fullname = os.environ.get('LIN_FULLNAME', 'Yonsm')
+password = os.environ.get('LIN_PASS', '12345678')
+host = os.environ.get('LIN_HOSTNAME', 'LinW')
+tz = os.environ.get('LIN_TZ', 'Asia/Shanghai')
+
 reps = {
-    '__USER__': os.environ.get('LIN_USER', 'admin'),
-    '__FULLNAME__': os.environ.get('LIN_FULLNAME', 'Yonsm'),
-    '__PASS__': os.environ.get('LIN_PASS', '12345678'),
-    '__HOST__': os.environ.get('LIN_HOSTNAME', 'LinW'),
-    '__TZ__': os.environ.get('LIN_TZ', 'Asia/Shanghai'),
+    '__USER__': user,
+    '__FULLNAME__': fullname,
+    '__PASS__': password,
+    '__HOST__': host,
+    '__TZ__': tz,
     '__MIRROR__': mirror,
     '__MIRROR_HOST__': mirror_host,
 }
@@ -46,24 +122,67 @@ for name in ('setup.sh', 'preseed.cfg'):
         f.write(s.encode('utf-8'))
     if name.endswith('.sh'):
         os.chmod(out, 0o755)
+
+# Generate NoCloud cloud-init files (user-data / meta-data) for --cloud fast-boot mode
+keys = []
+ak_path = os.path.join(stage, 'authorized_keys')
+if os.path.isfile(ak_path):
+    with open(ak_path, 'r', encoding='utf-8') as f:
+        keys = [line.strip() for line in f if line.strip() and not line.strip().startswith('#')]
+
+def yaml_q(val: str) -> str:
+    return "'" + val.replace("'", "''") + "'"
+
+lines = [
+    '#cloud-config',
+    f'hostname: {yaml_q(host)}',
+    'manage_etc_hosts: true',
+    f'timezone: {yaml_q(tz)}',
+    'users:',
+    f'  - name: {yaml_q(user)}',
+    f'    gecos: {yaml_q(fullname)}',
+    '    groups: [sudo]',
+    '    shell: /bin/bash',
+    '    sudo: ALL=(ALL) NOPASSWD:ALL',
+    '    lock_passwd: false',
+    f'    plain_text_passwd: {yaml_q(password)}',
+]
+if keys:
+    lines.append('    ssh_authorized_keys:')
+    for k in keys:
+        lines.append(f'      - {yaml_q(k)}')
+lines += [
+    'ssh_pwauth: true',
+    'runcmd:',
+    '  - mkdir -p /opt/oponlin /mnt/oponlin',
+    '  - mount -L cidata /mnt/oponlin 2>/dev/null || mount -L OPONLIN /mnt/oponlin 2>/dev/null || true',
+    '  - "[ -f /mnt/oponlin/setup.sh ] && cp /mnt/oponlin/setup.sh /opt/oponlin/ && chmod +x /opt/oponlin/setup.sh"',
+    '  - "[ -f /mnt/oponlin/authorized_keys ] && cp /mnt/oponlin/authorized_keys /opt/oponlin/"',
+    '  - umount /mnt/oponlin 2>/dev/null || true',
+]
+with open(os.path.join(stage, 'user-data'), 'wb') as f:
+    f.write(('\n'.join(lines) + '\n').encode('utf-8'))
+with open(os.path.join(stage, 'meta-data'), 'wb') as f:
+    f.write(f'instance-id: {host}-oponlin\nlocal-hostname: {host}\n'.encode('utf-8'))
 PY
 
-# 2. 汇总可插拔 SSH_KEYS -> authorized_keys
-if [[ -n "${SSH_KEYS:-}" ]]; then
-  : > "$STAGE/authorized_keys"
-  for kp in $SSH_KEYS; do
-    kp="${kp/#\~/$HOME}"
-    [[ -f "$kp" ]] && awk 'NF' "$kp" >> "$STAGE/authorized_keys"
-  done
-  [[ ! -s "$STAGE/authorized_keys" ]] && rm -f "$STAGE/authorized_keys"
+# Optional: serve rendered preseed.cfg over local HTTP for unattended netinst
+if [[ "$SERVE_PRESEED" == "1" ]]; then
+  LAN_IP=$(ipconfig getifaddr en0 2>/dev/null || ipconfig getifaddr en1 2>/dev/null || echo "<HOST_IP>")
+  echo "Serving preseed.cfg on http://${LAN_IP}:8765/preseed.cfg (Ctrl+C to stop)"
+  echo "GRUB kernel args: auto=true priority=critical url=http://${LAN_IP}:8765/preseed.cfg"
+  python3 -m http.server 8765 --directory "$STAGE"
+  exit 0
 fi
 
-# 3. 生成轻量 LinW 配置 ISO（卷标 OPONLIN）
+# 3. 生成轻量 LinW 配置 ISO（cloud 模式用 cidata 卷标，标准模式用 OPONLIN 卷标）
+VOL_LABEL="OPONLIN"
+[[ "$USE_CLOUD" == "1" ]] && VOL_LABEL="cidata"
 MKISOFS="/Volumes/USR/Applications/VMWare.app/Contents/Library/mkisofs"
 if [[ -x "$MKISOFS" ]]; then
-  "$MKISOFS" -J -joliet-long -r -V OPONLIN -o /tmp/oponlin_linw.iso "$STAGE" >/dev/null 2>&1
+  "$MKISOFS" -J -joliet-long -r -V "$VOL_LABEL" -o /tmp/oponlin_linw.iso "$STAGE" >/dev/null 2>&1
 else
-  hdiutil makehybrid -iso -joliet -default-volume-name OPONLIN -o /tmp/oponlin_linw.iso "$STAGE" >/dev/null 2>&1
+  hdiutil makehybrid -iso -joliet -default-volume-name "$VOL_LABEL" -o /tmp/oponlin_linw.iso "$STAGE" >/dev/null 2>&1
 fi
 mkdir -p "$(dirname "$ISO_OUT")"
 cp /tmp/oponlin_linw.iso "$ISO_OUT"
@@ -84,7 +203,31 @@ if [[ -n "${LINW_VM_DIR:-}" && ! -d "$LINW_VM_DIR" && -x "$VDISK_MGR" ]]; then
   VM_UUID=$(python3 -c 'import uuid; b=uuid.uuid4().bytes; print("52 "+" ".join(f"{x:02x}" for x in b[1:8])+"-"+" ".join(f"{x:02x}" for x in b[8:16]))')
 
   mkdir -p "$LINW_VM_DIR"
-  "$VDISK_MGR" -c -s "${VM_DISK_GB}GB" -a lsilogic -t 0 "$LINW_VM_DIR/LinW.vmdk" >/dev/null
+  if [[ "$USE_CLOUD" == "1" ]]; then
+    RAW_IMG="$LINW_ISO_DIR/debian-13-generic-arm64.raw"
+    [[ -f "$RAW_IMG" ]] || { echo "Missing $RAW_IMG (run ./build.sh --fetch-cloud first)" >&2; rm -rf "$LINW_VM_DIR"; exit 1; }
+    SECTORS=$(( $(stat -f%z "$RAW_IMG") / 512 ))
+    DESC="$STAGE/cloud-raw.vmdk"
+    cat << DESCEOF > "$DESC"
+# Disk DescriptorFile
+version=1
+CID=fffffffe
+parentCID=ffffffff
+createType="monolithicFlat"
+RW ${SECTORS} FLAT "${RAW_IMG}" 0
+ddb.virtualHWVersion = "22"
+ddb.adapterType = "lsilogic"
+DESCEOF
+    "$VDISK_MGR" -r "$DESC" -t 0 "$LINW_VM_DIR/LinW.vmdk" >/dev/null
+    "$VDISK_MGR" -x "${VM_DISK_GB}GB" "$LINW_VM_DIR/LinW.vmdk" >/dev/null
+    CD1_PRESENT="FALSE"
+    CD1_FILE=""
+  else
+    "$VDISK_MGR" -c -s "${VM_DISK_GB}GB" -a lsilogic -t 0 "$LINW_VM_DIR/LinW.vmdk" >/dev/null
+    CD1_PRESENT="TRUE"
+    CD1_FILE="${LINW_SRC_ISO:-}"
+  fi
+
   cat << VMXEOF > "$LINW_VM_DIR/LinW.vmx"
 .encoding = "UTF-8"
 config.version = "8"
@@ -124,8 +267,8 @@ nvme0.present = "TRUE"
 nvme0:0.fileName = "LinW.vmdk"
 nvme0:0.present = "TRUE"
 sata0:1.deviceType = "cdrom-image"
-sata0:1.fileName = "${LINW_SRC_ISO:-}"
-sata0:1.present = "TRUE"
+sata0:1.fileName = "$CD1_FILE"
+sata0:1.present = "$CD1_PRESENT"
 sata0:2.deviceType = "cdrom-image"
 sata0:2.fileName = "$ISO_OUT"
 sata0:2.present = "TRUE"
@@ -151,5 +294,5 @@ VMXEOF
 <HistoryEventList/></ClientMetaData>
 <vmxPathName type="string">LinW.vmx</vmxPathName></VM></Foundry>
 VMXFEOF
-  echo "Created VM: $LINW_VM_DIR (${VM_CPUS} vCPU, ${VM_MEM_MB} MB RAM, ${VM_DISK_GB} GB disk)"
+  echo "Created VM: $LINW_VM_DIR (${VM_CPUS} vCPU, ${VM_MEM_MB} MB RAM, ${VM_DISK_GB} GB disk, cloud=${USE_CLOUD})"
 fi
