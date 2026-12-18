@@ -125,7 +125,7 @@ DEF_VOLATILE="N"
 DEF_VMTOOLS="N"
 [[ "$MODE_LC" == "linw" ]] && DEF_VMTOOLS="Y"
 DEF_DESKTOP="none"
-[[ "$MODE_LC" == "linw" ]] && DEF_DESKTOP="xfce"
+[[ "$MODE_LC" == "linw" ]] && DEF_DESKTOP="kde"
 DEF_NOSLEEP="N"
 [[ "$MODE_LC" == "linw" || "$MODE_LC" == "lino" ]] && DEF_NOSLEEP="Y"
 DEF_NO_AUTO_UPG="Y"
@@ -308,7 +308,7 @@ if [[ "$OPT_DESKTOP" != "none" ]]; then
     systemctl set-default graphical.target >/dev/null 2>&1 || true
   elif [[ "$OPT_DESKTOP" == "kde" ]]; then
     apt-get install -y -qq --no-install-recommends \
-      xorg sddm kde-plasma-desktop konsole kate >/dev/null
+      xorg sddm kde-plasma-desktop dolphin konsole kate plasma-nm >/dev/null
     systemctl set-default graphical.target >/dev/null 2>&1 || true
   fi
   if [[ "$OPT_GUI_ZH" == "Y" ]]; then
