@@ -34,9 +34,10 @@ set -a
 source config.example.env
 # shellcheck disable=SC1091
 [[ -f config.env ]] && source config.env
-export STAGE="/tmp/oponlin_stage"
 set +a
 
+STAGE="$(mktemp -d /tmp/oponlin_stage.XXXXXX)"
+export STAGE
 LINW_ISO_DIR="${LINW_ISO_DIR:-/Volumes/USR/Downloads/Linux}"
 [[ "$USE_CN" == "1" && -z "${LIN_CD_MIRROR:-}" ]] && LIN_CD_MIRROR="https://mirrors.tuna.tsinghua.edu.cn/debian-cd"
 mkdir -p "$LINW_ISO_DIR"
@@ -68,7 +69,8 @@ if [[ "$DO_FETCH_CLOUD" == "1" ]]; then
     curl -fL -C - --retry 5 --retry-delay 2 --progress-bar -o "$LINW_ISO_DIR/$TAR_NAME" "$BASE/$TAR_NAME"
     (cd "$LINW_ISO_DIR" && printf '%s  %s\n' "$EXPECTED" "$TAR_NAME" | shasum -a 512 -c -)
     echo "Extracting $TAR_NAME -> $IMG_NAME ..."
-    tar -xJf "$LINW_ISO_DIR/$TAR_NAME" -O disk.raw > "$LINW_ISO_DIR/$IMG_NAME"
+    tar -xJf "$LINW_ISO_DIR/$TAR_NAME" -O disk.raw > "$LINW_ISO_DIR/${IMG_NAME}.tmp"
+    mv -f "$LINW_ISO_DIR/${IMG_NAME}.tmp" "$LINW_ISO_DIR/$IMG_NAME"
     rm -f "$LINW_ISO_DIR/$TAR_NAME"
   else
     EXPECTED=$(curl -fsSL "$BASE/SHA512SUMS" | awk -v f="$IMG_NAME" '$2==f{print $1; exit}')
@@ -85,12 +87,9 @@ if [[ -z "${LINW_SRC_ISO:-}" || "${LINW_SRC_ISO}" == "auto" ]]; then
   LINW_SRC_ISO=$(find "$LINW_ISO_DIR" -maxdepth 1 -name 'debian-*-arm64-netinst.iso' 2>/dev/null | sort -V | tail -n 1 || true)
 fi
 
-cleanup() {
-  rm -rf "$STAGE" /tmp/oponlin_linw.iso
-}
+ISO_TMP="$STAGE.iso"
+cleanup() { rm -rf "$STAGE" "$ISO_TMP"; }
 trap cleanup EXIT
-cleanup
-mkdir -p "$STAGE"
 
 # 1. 汇总可插拔 SSH_KEYS -> authorized_keys
 if [[ -n "${SSH_KEYS:-}" ]]; then
@@ -193,21 +192,26 @@ if [[ "$SERVE_PRESEED" == "1" ]]; then
 fi
 
 # 3. 生成轻量 LinW 配置 ISO（cloud 模式用 cidata 卷标，标准模式用 OPONLIN 卷标）
+VMWARE_LIB=""
+for app in "/Volumes/USR/Applications/VMWare.app" "/Applications/VMware Fusion.app"; do
+  [[ -d "$app/Contents/Library" ]] && { VMWARE_LIB="$app/Contents/Library"; break; }
+done
+
 VOL_LABEL="OPONLIN"
 [[ "$USE_CLOUD" == "1" ]] && VOL_LABEL="cidata"
-MKISOFS="/Volumes/USR/Applications/VMWare.app/Contents/Library/mkisofs"
-if [[ -x "$MKISOFS" ]]; then
-  "$MKISOFS" -J -joliet-long -r -V "$VOL_LABEL" -o /tmp/oponlin_linw.iso "$STAGE" >/dev/null 2>&1
+MKISOFS="${VMWARE_LIB:+$VMWARE_LIB/mkisofs}"
+if [[ -n "$MKISOFS" && -x "$MKISOFS" ]]; then
+  "$MKISOFS" -J -joliet-long -r -V "$VOL_LABEL" -o "$ISO_TMP" "$STAGE" >/dev/null 2>&1
 else
-  hdiutil makehybrid -iso -joliet -default-volume-name "$VOL_LABEL" -o /tmp/oponlin_linw.iso "$STAGE" >/dev/null 2>&1
+  hdiutil makehybrid -iso -joliet -default-volume-name "$VOL_LABEL" -o "$ISO_TMP" "$STAGE" >/dev/null 2>&1
 fi
 mkdir -p "$(dirname "$ISO_OUT")"
-cp /tmp/oponlin_linw.iso "$ISO_OUT"
+cp "$ISO_TMP" "$ISO_OUT"
 ls -lh "$ISO_OUT"
 
 # 4. 若指定了 LINW_VM_DIR 且尚不存在，自动创建 LinW.vmwarevm（已存在则跳过，保护已有系统）
-VDISK_MGR="/Volumes/USR/Applications/VMWare.app/Contents/Library/vmware-vdiskmanager"
-if [[ -n "${LINW_VM_DIR:-}" && ! -d "$LINW_VM_DIR" && -x "$VDISK_MGR" ]]; then
+VDISK_MGR="${VMWARE_LIB:+$VMWARE_LIB/vmware-vdiskmanager}"
+if [[ -n "${LINW_VM_DIR:-}" && ! -d "$LINW_VM_DIR" && -n "$VDISK_MGR" && -x "$VDISK_MGR" ]]; then
   HOST_CPUS=$(sysctl -n hw.ncpu 2>/dev/null || echo 8)
   HOST_MEM_MB=$(( $(sysctl -n hw.memsize 2>/dev/null || echo 17179869184) / 1048576 ))
   VM_CPUS="${LINW_CPUS:-$(( ((HOST_CPUS / 2 + 1) / 2) * 2 ))}"

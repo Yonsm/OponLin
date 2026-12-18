@@ -171,14 +171,27 @@ echo "      Journal=$OPT_JOURNAL Bloat=$OPT_BLOAT Flash=$OPT_FLASH Overlay=$OPT_
 
 export DEBIAN_FRONTEND=noninteractive
 
+USER_HOME=""
+[[ -n "$LIN_USER" ]] && id "$LIN_USER" >/dev/null 2>&1 && USER_HOME="$(getent passwd "$LIN_USER" | cut -d: -f6)"
+
+APT_UPDATED=0
+apt_update_once() {
+  [[ "$APT_UPDATED" == "1" ]] && return 0
+  apt-get update -qq
+  APT_UPDATED=1
+}
+apt_install() {
+  apt_update_once
+  apt-get install -y -qq --no-install-recommends "$@" >/dev/null
+}
+
 # [1/12] Passwordless sudo + SSH keys + optional SSH hardening drop-in
 echo
 echo "[1/12] Sudo + SSH ($OPT_SUDO / KeyOnly=$OPT_SSH_KEYONLY)"
 USER_AUTH_KEYS=""
-if [[ "$OPT_SUDO" == "Y" && -n "$LIN_USER" ]] && id "$LIN_USER" >/dev/null 2>&1; then
+if [[ "$OPT_SUDO" == "Y" && -n "$USER_HOME" ]]; then
   echo "$LIN_USER ALL=(ALL) NOPASSWD:ALL" > /etc/sudoers.d/90-oponlin
   chmod 0440 /etc/sudoers.d/90-oponlin
-  USER_HOME="$(getent passwd "$LIN_USER" | cut -d: -f6)"
   USER_AUTH_KEYS="$USER_HOME/.ssh/authorized_keys"
   if [[ -f "$SD/authorized_keys" ]]; then
     mkdir -p "$USER_HOME/.ssh"
@@ -216,9 +229,7 @@ if [[ "$OPT_BASE" == "Y" ]]; then
   if command -v timedatectl >/dev/null 2>&1 && [[ -f "/usr/share/zoneinfo/$LIN_TZ" ]]; then
     timedatectl set-timezone "$LIN_TZ" >/dev/null 2>&1 || true
   fi
-  apt-get update -qq
-  apt-get install -y -qq --no-install-recommends \
-    ca-certificates curl wget git vim htop tmux jq ripgrep fd-find ncdu iproute2 dnsutils net-tools gnupg unzip rsync openssh-server >/dev/null
+  apt_install ca-certificates curl wget git vim htop tmux jq ripgrep fd-find ncdu iproute2 dnsutils net-tools gnupg unzip rsync openssh-server
   systemctl enable --now ssh >/dev/null 2>&1 || systemctl enable --now sshd >/dev/null 2>&1 || true
 fi
 
@@ -299,7 +310,7 @@ if [[ "$OPT_FLASH" == "Y" ]]; then
 fi
 
 if [[ "$OPT_OVERLAY" == "Y" ]]; then
-  apt-get update -qq
+  apt_update_once
   if apt-get install -y -qq overlayroot >/dev/null 2>&1; then
     backup_once /etc/overlayroot.conf
     echo 'overlayroot="tmpfs:swap=1,recurse=0"' > /etc/overlayroot.local.conf
@@ -345,16 +356,15 @@ iface lo inet loopback
 EOF
   fi
   systemctl enable systemd-networkd >/dev/null 2>&1 || true
+  systemctl enable systemd-resolved >/dev/null 2>&1 || true
   systemctl disable networking >/dev/null 2>&1 || true
 fi
 
 # [8/12] Optional Desktop Environment + VMware Tools
 echo "[8/12] Desktop ($OPT_DESKTOP / AutoLogin=$OPT_AUTOLOGIN / GuiZh=$OPT_GUI_ZH / Browser=$OPT_BROWSER) + open-vm-tools ($OPT_VMTOOLS)"
 if [[ "$OPT_DESKTOP" != "none" ]]; then
-  apt-get update -qq
   if [[ "$OPT_DESKTOP" == "xfce" ]]; then
-    apt-get install -y -qq --no-install-recommends \
-      xorg lightdm xfce4 xfce4-terminal mousepad thunar-archive-plugin dbus-x11 >/dev/null
+    apt_install xorg lightdm xfce4 xfce4-terminal mousepad thunar-archive-plugin dbus-x11
     systemctl set-default graphical.target >/dev/null 2>&1 || true
     if [[ "$OPT_AUTOLOGIN" == "Y" && -n "$LIN_USER" ]]; then
       mkdir -p /etc/lightdm/lightdm.conf.d
@@ -365,8 +375,7 @@ autologin-user-timeout=0
 EOF
     fi
   elif [[ "$OPT_DESKTOP" == "kde" ]]; then
-    apt-get install -y -qq --no-install-recommends \
-      xorg sddm kde-plasma-desktop kwin-x11 systemsettings kscreen dolphin konsole kate plasma-nm >/dev/null
+    apt_install xorg sddm kde-plasma-desktop kwin-x11 systemsettings kscreen dolphin konsole kate plasma-nm
     systemctl set-default graphical.target >/dev/null 2>&1 || true
     if [[ "$OPT_AUTOLOGIN" == "Y" && -n "$LIN_USER" ]]; then
       KDE_SESSION="plasma"
@@ -378,15 +387,15 @@ User=$LIN_USER
 Session=$KDE_SESSION
 EOF
     fi
-    if [[ "$OPT_NOSLEEP" == "Y" && -n "$LIN_USER" ]] && id "$LIN_USER" >/dev/null 2>&1; then
-      USER_HOME="$(getent passwd "$LIN_USER" | cut -d: -f6)"
-      mkdir -p "$USER_HOME/.config"
-      cat << 'EOF' > "$USER_HOME/.config/kscreenlockerrc"
+    if [[ -n "$USER_HOME" ]]; then
+      mkdir -p /opt/oponlin "$USER_HOME/.config/autostart"
+      if [[ "$OPT_NOSLEEP" == "Y" ]]; then
+        cat << 'EOF' > "$USER_HOME/.config/kscreenlockerrc"
 [Daemon]
 Autolock=false
 LockOnResume=false
 EOF
-      cat << 'EOF' > "$USER_HOME/.config/powerdevilrc"
+        cat << 'EOF' > "$USER_HOME/.config/powerdevilrc"
 [AC][Display]
 TurnOffDisplayWhenIdle=false
 DimDisplayWhenIdle=false
@@ -394,11 +403,7 @@ DimDisplayWhenIdle=false
 [AC][SuspendAndShutdown]
 AutoSuspendAction=0
 EOF
-      chown -R "$LIN_USER:$LIN_USER" "$USER_HOME/.config"
-    fi
-    if [[ -n "$LIN_USER" ]] && id "$LIN_USER" >/dev/null 2>&1; then
-      USER_HOME="$(getent passwd "$LIN_USER" | cut -d: -f6)"
-      mkdir -p /opt/oponlin "$USER_HOME/.config/autostart"
+      fi
       cat << 'EOF' > /opt/oponlin/apply-kde-wallpaper.sh
 #!/usr/bin/env bash
 set -e
@@ -411,35 +416,25 @@ done
 python3 - "$RC" << 'PY'
 import re, sys
 p = sys.argv[1]
-with open(p, 'r', encoding='utf-8') as f:
-    s = f.read()
-ids = [m.group(1) for m in re.finditer(r'(?m)^\[Containments\]\[(\d+)\]\n(.*?)(?=\n\[|\Z)', s, re.S)
-       if 'plugin=org.kde.plasma.folder' in m.group(2) or 'plugin=org.kde.desktopcontainment' in m.group(2)]
-for cid in ids:
-    pat = rf'(?ms)(^\[Containments\]\[{cid}\]\n.*?)(?=\n\[|\Z)'
-    def repl(m):
-        blk = m.group(1)
-        return re.sub(r'(?m)^wallpaperplugin=.*', 'wallpaperplugin=org.kde.color', blk) if re.search(r'(?m)^wallpaperplugin=', blk) else blk.rstrip('\n') + '\nwallpaperplugin=org.kde.color'
-    s = re.sub(pat, repl, s)
-    sec = f'[Containments][{cid}][Wallpaper][org.kde.color][General]'
-    if sec in s:
-        s = re.sub(rf'(?ms)^\[Containments\]\[{cid}\]\[Wallpaper\]\[org\.kde\.color\]\[General\]\n.*?(?=\n\[|\Z)', f'{sec}\nColor=58,110,165\n', s)
-    else:
-        s = s.rstrip('\n') + f'\n\n{sec}\nColor=58,110,165\n'
+s = open(p, 'r', encoding='utf-8').read()
+def upsert(text, sec, kv):
+    pat = rf'(?ms)(^{re.escape(sec)}\n)(.*?)(?=\n\[|\Z)'
+    k = kv.split('=', 1)[0]
+    m = re.search(pat, text)
+    if not m:
+        return text.rstrip('\n') + f'\n\n{sec}\n{kv}\n'
+    body = re.sub(rf'(?m)^{re.escape(k)}=.*', kv, m.group(2)) if re.search(rf'(?m)^{re.escape(k)}=', m.group(2)) else m.group(2).rstrip('\n') + f'\n{kv}'
+    return text[:m.start()] + m.group(1) + body + text[m.end():]
+for m in re.finditer(r'(?m)^\[Containments\]\[(\d+)\]\n(.*?)(?=\n\[|\Z)', s, re.S):
+    if 'plugin=org.kde.plasma.folder' in m.group(2) or 'plugin=org.kde.desktopcontainment' in m.group(2):
+        cid = m.group(1)
+        s = upsert(s, f'[Containments][{cid}]', 'wallpaperplugin=org.kde.color')
+        s = upsert(s, f'[Containments][{cid}][Wallpaper][org.kde.color][General]', 'Color=58,110,165')
 m = re.search(r'(?m)^\[Containments\]\[(\d+)\]\[Applets\]\[(\d+)\]\n(?:[^\[]*?)plugin=org\.kde\.plasma\.icontasks\b', s)
 if m:
-    c, a = m.group(1), m.group(2)
-    sec = f'[Containments][{c}][Applets][{a}][Configuration][General]'
-    val = 'launchers=applications:systemsettings.desktop,preferred://filemanager,applications:org.kde.konsole.desktop,preferred://browser'
-    if sec in s:
-        if re.search(rf'(?ms)^\[Containments\]\[{c}\]\[Applets\]\[{a}\]\[Configuration\]\[General\]\n.*?^launchers=', s):
-            s = re.sub(r'(?m)^launchers=.*', val, s)
-        else:
-            s = s.replace(sec, f'{sec}\n{val}', 1)
-    else:
-        s = s.rstrip('\n') + f'\n\n{sec}\n{val}\n'
-with open(p, 'w', encoding='utf-8') as f:
-    f.write(s)
+    s = upsert(s, f'[Containments][{m.group(1)}][Applets][{m.group(2)}][Configuration][General]',
+               'launchers=applications:systemsettings.desktop,preferred://filemanager,applications:org.kde.konsole.desktop,preferred://browser')
+open(p, 'w', encoding='utf-8').write(s)
 PY
 rm -f "$HOME/.config/autostart/oponlin-wallpaper.desktop"
 systemctl --user restart plasma-plasmashell.service >/dev/null 2>&1 || true
@@ -448,7 +443,7 @@ EOF
       cat << 'EOF' > "$USER_HOME/.config/autostart/oponlin-wallpaper.desktop"
 [Desktop Entry]
 Type=Application
-Name=OponLin Solid Blue Wallpaper
+Name=OponLin KDE Init
 Exec=/opt/oponlin/apply-kde-wallpaper.sh
 X-KDE-Autostart-Phase=2
 OnlyShowIn=KDE;
@@ -458,34 +453,27 @@ EOF
           su - "$LIN_USER" -c "kwriteconfig6 --file kdeglobals --group KScreen --key ScaleFactor 1.5" >/dev/null 2>&1 || true
           su - "$LIN_USER" -c "kwriteconfig6 --file kcmfonts --group General --key forceFontDPI 144" >/dev/null 2>&1 || true
         else
-          cat << 'EOF' >> "$USER_HOME/.config/kdeglobals"
-
-[KScreen]
-ScaleFactor=1.5
-EOF
-          cat << 'EOF' > "$USER_HOME/.config/kcmfonts"
-[General]
-forceFontDPI=144
-EOF
+          grep -q '^\[KScreen\]' "$USER_HOME/.config/kdeglobals" 2>/dev/null || printf '\n[KScreen]\nScaleFactor=1.5\n' >> "$USER_HOME/.config/kdeglobals"
+          printf '[General]\nforceFontDPI=144\n' > "$USER_HOME/.config/kcmfonts"
         fi
       fi
       chown -R "$LIN_USER:$LIN_USER" "$USER_HOME/.config"
     fi
   fi
   if [[ "$OPT_GUI_ZH" == "Y" ]]; then
-    apt-get install -y -qq --no-install-recommends \
-      locales fonts-noto-cjk fonts-noto-color-emoji fcitx5 fcitx5-chinese-addons \
-      fcitx5-frontend-qt6 fcitx5-frontend-gtk3 fcitx5-frontend-gtk4 im-config >/dev/null
-    [[ "$OPT_DESKTOP" == "kde" ]] && apt-get install -y -qq --no-install-recommends kde-config-fcitx5 >/dev/null 2>&1 || true
+    apt_install locales fonts-noto-cjk fonts-noto-color-emoji fcitx5 fcitx5-chinese-addons \
+      fcitx5-frontend-qt6 fcitx5-frontend-gtk3 fcitx5-frontend-gtk4 im-config
+    [[ "$OPT_DESKTOP" == "kde" ]] && apt_install kde-config-fcitx5 || true
     if [[ -f /etc/locale.gen ]]; then
       sed -i -E 's/^# *(zh_CN\.UTF-8 UTF-8)/\1/' /etc/locale.gen
       grep -q '^zh_CN\.UTF-8 UTF-8' /etc/locale.gen || echo 'zh_CN.UTF-8 UTF-8' >> /etc/locale.gen
       locale-gen >/dev/null 2>&1 || true
+    else
+      locale-gen zh_CN.UTF-8 >/dev/null 2>&1 || true
     fi
     command -v localectl >/dev/null 2>&1 && localectl set-locale LANG=zh_CN.UTF-8 >/dev/null 2>&1 || true
     command -v update-locale >/dev/null 2>&1 && update-locale LANG=zh_CN.UTF-8 LANGUAGE=zh_CN:en_US >/dev/null 2>&1 || true
-    if [[ -n "$LIN_USER" ]] && id "$LIN_USER" >/dev/null 2>&1; then
-      USER_HOME="$(getent passwd "$LIN_USER" | cut -d: -f6)"
+    if [[ -n "$USER_HOME" ]]; then
       mkdir -p "$USER_HOME/.config/fcitx5"
       cat << 'EOF' > "$USER_HOME/.config/plasma-localerc"
 [Formats]
@@ -520,16 +508,16 @@ EOF
     fi
   fi
   if [[ "$OPT_BROWSER" == "Y" ]]; then
-    if apt-get install -y -qq --no-install-recommends chromium >/dev/null; then
-      [[ "$OPT_GUI_ZH" == "Y" ]] && apt-get install -y -qq --no-install-recommends chromium-l10n >/dev/null 2>&1 || true
+    if apt_install chromium; then
+      [[ "$OPT_GUI_ZH" == "Y" ]] && apt_install chromium-l10n || true
     else
-      apt-get install -y -qq --no-install-recommends firefox-esr >/dev/null || true
+      apt_install firefox-esr || true
     fi
   fi
 fi
 
 if [[ "$OPT_VMTOOLS" == "Y" ]]; then
-  apt-get update -qq
+  apt_update_once
   if [[ "$OPT_DESKTOP" != "none" ]] || dpkg -l xserver-xorg-core >/dev/null 2>&1 || dpkg -l gdm3 >/dev/null 2>&1; then
     apt-get install -y -qq open-vm-tools open-vm-tools-desktop >/dev/null
   else
@@ -547,7 +535,7 @@ fi
 # [10/12] UFW firewall
 echo "[10/12] UFW firewall ($OPT_UFW)"
 if [[ "$OPT_UFW" == "Y" ]]; then
-  apt-get install -y -qq ufw >/dev/null
+  apt_install ufw
   ufw allow OpenSSH >/dev/null
   ufw --force enable >/dev/null
 fi
@@ -575,14 +563,13 @@ EOF
     systemctl restart docker >/dev/null 2>&1 || true
   fi
 elif [[ "$OPT_CONTAINER" == "podman" ]]; then
-  apt-get update -qq
-  apt-get install -y -qq --no-install-recommends podman podman-compose >/dev/null
+  apt_install podman podman-compose
 fi
 
 # [12/12] Upgrade + safe cleanup
 echo "[12/12] Upgrade + cleanup ($OPT_UPGRADE)"
 if [[ "$OPT_UPGRADE" == "Y" ]]; then
-  apt-get update -qq
+  apt_update_once
   apt-get full-upgrade -y -qq
   apt-get autoremove --purge -y -qq
 fi
