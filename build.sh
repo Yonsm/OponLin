@@ -46,7 +46,7 @@ if [[ "$DO_FETCH" == "1" ]]; then
   ISO_NAME=$(printf '%s' "$LINE" | awk '{print $2}')
   [[ -n "$ISO_NAME" && -n "$EXPECTED" ]] || { echo "Failed to resolve latest Debian arm64 netinst ISO." >&2; exit 1; }
   echo "Fetching $ISO_NAME ..."
-  curl -fL -C - --progress-bar -o "$LINW_ISO_DIR/$ISO_NAME" "$BASE/$ISO_NAME"
+  curl -fL -C - --retry 5 --retry-delay 2 --progress-bar -o "$LINW_ISO_DIR/$ISO_NAME" "$BASE/$ISO_NAME"
   (cd "$LINW_ISO_DIR" && printf '%s  %s\n' "$EXPECTED" "$ISO_NAME" | shasum -a 256 -c -)
   ls -lh "$LINW_ISO_DIR/$ISO_NAME"
 fi
@@ -58,7 +58,7 @@ if [[ "$DO_FETCH_CLOUD" == "1" ]]; then
   EXPECTED=$(curl -fsSL "$BASE/SHA512SUMS" | awk -v f="$IMG_NAME" '$2==f{print $1; exit}')
   [[ -n "$EXPECTED" ]] || { echo "Failed to resolve $IMG_NAME checksum." >&2; exit 1; }
   echo "Fetching $IMG_NAME ..."
-  curl -fL -C - --progress-bar -o "$LINW_ISO_DIR/$IMG_NAME" "$BASE/$IMG_NAME"
+  curl -fL -C - --retry 5 --retry-delay 2 --progress-bar -o "$LINW_ISO_DIR/$IMG_NAME" "$BASE/$IMG_NAME"
   (cd "$LINW_ISO_DIR" && printf '%s  %s\n' "$EXPECTED" "$IMG_NAME" | shasum -a 512 -c -)
   ls -lh "$LINW_ISO_DIR/$IMG_NAME"
 fi

@@ -95,6 +95,26 @@ ask() {
   esac
 }
 
+ask_choice() {
+  local var="$1" title="$2" pro="$3" con="$4" choices="$5" def="$6" ans=""
+  printf -v "$var" '%s' "$def"
+  [[ "$SKIP_ASK" == "1" ]] && return 0
+  echo
+  echo "$title"
+  echo "   + Pro: $pro"
+  echo "   - Con: $con"
+  read -r -p "   Choose [$choices] (default: $def, or 'a' for remaining defaults): " ans || true
+  ans="$(printf '%s' "${ans// /}" | tr '[:upper:]' '[:lower:]')"
+  [[ -z "$ans" ]] && return 0
+  if [[ "$ans" == "a" ]]; then
+    SKIP_ASK=1
+    return 0
+  fi
+  if [[ ",$choices," == *",$ans,"* ]]; then
+    printf -v "$var" '%s' "$ans"
+  fi
+}
+
 echo "Machine: $HOST_NOW (Mode: $MODE, OS: $OS_ID $OS_VER $OS_CODENAME, Arch: $(uname -m))"
 [[ "$SKIP_ASK" == "0" ]] && echo "Press Enter for default, y/n to choose, or a to accept all remaining defaults."
 
@@ -104,6 +124,8 @@ DEF_VOLATILE="N"
 [[ "$MODE_LC" == "lino" ]] && DEF_VOLATILE="Y"
 DEF_VMTOOLS="N"
 [[ "$MODE_LC" == "linw" ]] && DEF_VMTOOLS="Y"
+DEF_DESKTOP="none"
+[[ "$MODE_LC" == "linw" ]] && DEF_DESKTOP="xfce"
 DEF_NOSLEEP="N"
 [[ "$MODE_LC" == "linw" || "$MODE_LC" == "lino" ]] && DEF_NOSLEEP="Y"
 DEF_NO_AUTO_UPG="Y"
@@ -111,7 +133,7 @@ DEF_NO_AUTO_UPG="Y"
 
 ask OPT_SUDO        "1) Passwordless sudo + SSH key setup (authorized_keys)" "Zero password friction for admin automation" "Lower local privilege barrier on shared hosts" Y
 ask OPT_SSH_KEYONLY "1b) Harden SSH (disable root login & password auth when key exists)" "Blocks SSH password brute-force via sshd_config.d drop-in" "Locks out password SSH if your private key is lost" N
-ask OPT_BASE        "2) Timezone ($LIN_TZ) + basic CLI toolkit (curl/git/vim/htop/tmux/jq/rsync)" "Ready-to-use ops environment" "Adds ~50-100MB packages" Y
+ask OPT_BASE        "2) Timezone ($LIN_TZ) + basic CLI toolkit (curl/git/vim/htop/tmux/jq/rg/fd/ncdu/rsync)" "Ready-to-use ops environment" "Adds ~60-120MB packages" Y
 ask OPT_MIRROR      "3) Switch APT mirror (${LIN_MIRROR:-official})" "Faster package downloads in China" "Overwrites default mirror URLs (originals backed up)" "$DEF_MIRROR"
 ask OPT_SYSCTL      "4) Sysctl tuning (BBR + fq, inotify watches, lower swappiness)" "Better TCP throughput and dev ergonomics" "Modifies kernel network defaults" Y
 ask OPT_NOSLEEP     "4b) Disable sleep/suspend & console blanking (consoleblank=0)" "Prevents VM/server sleep interrupts and black console" "Higher idle power on battery laptops" "$DEF_NOSLEEP"
@@ -119,7 +141,14 @@ ask OPT_JOURNAL     "5) Cap systemd-journald size (64MB; volatile on LinO)" "Pre
 ask OPT_BLOAT       "6) Disable unused background services (bluetooth/cups/avahi/ModemManager)" "Lower RAM and fewer idle processes" "Disables printing, mDNS, Bluetooth if used" Y
 ask OPT_FLASH       "7) Flash/small-disk optimizations (disable swap)" "Reduces writes on Optane/eMMC/SD drives" "Higher OOM risk on low-RAM hosts" "$DEF_VOLATILE"
 ask OPT_OVERLAY     "7b) Enable overlayroot read-only root (tmpfs overlay, like WinO UWF)" "Protects root disk from writes; clean state on reboot" "All root changes are lost on reboot until disabled" N
-ask OPT_VMTOOLS     "8) Install open-vm-tools (for VMware Fusion/ESXi)" "Clean shutdown, IP reporting, time sync" "Unnecessary on physical hardware" "$DEF_VMTOOLS"
+ask_choice OPT_DESKTOP "8) Optional Desktop Environment (none / xfce / kde)" "XFCE (~1.2GB, ultra-light); KDE (~2.5GB, native 150% scaling)" "Adds GUI disk/RAM footprint vs headless (~0MB)" "none,xfce,kde" "$DEF_DESKTOP"
+OPT_GUI_ZH="N"
+OPT_BROWSER="N"
+if [[ "$OPT_DESKTOP" != "none" ]]; then
+  ask OPT_GUI_ZH    "8b) Chinese Fonts + Fcitx5 IME (fonts-noto-cjk + fcitx5-chinese-addons)" "Clean CJK rendering and lightweight Shuangpin/Pinyin IME" "Adds ~200-300MB disk" Y
+  ask OPT_BROWSER   "8c) Install Chromium Browser" "Ready-to-use GUI web browser from official Debian repo" "Adds ~350-450MB disk" Y
+fi
+ask OPT_VMTOOLS     "8d) Install open-vm-tools (+ desktop extras if GUI enabled)" "Clean shutdown, IP reporting, clipboard and display resize" "Unnecessary on physical hardware" "$DEF_VMTOOLS"
 ask OPT_NO_UU       "9) Disable unattended-upgrades" "Prevents surprise background apt locks/reboots" "No automatic security patches" "$DEF_NO_AUTO_UPG"
 ask OPT_UFW         "10) Enable UFW firewall (allow OpenSSH only)" "Blocks unsolicited inbound traffic" "May block LAN/dev service ports until allowed" N
 ask OPT_DOCKER      "11) Install Docker Engine (official get.docker.com script)" "Ready for containers" "Adds ~400MB disk and daemon overhead" N
@@ -127,7 +156,7 @@ ask OPT_UPGRADE     "12) Run apt full-upgrade and clean apt cache" "Up-to-date p
 
 echo
 echo "Plan: Sudo=$OPT_SUDO KeyOnly=$OPT_SSH_KEYONLY Base=$OPT_BASE Mirror=$OPT_MIRROR Sysctl=$OPT_SYSCTL NoSleep=$OPT_NOSLEEP"
-echo "      Journal=$OPT_JOURNAL Bloat=$OPT_BLOAT Flash=$OPT_FLASH Overlay=$OPT_OVERLAY VMTools=$OPT_VMTOOLS NoUU=$OPT_NO_UU UFW=$OPT_UFW Docker=$OPT_DOCKER Upgrade=$OPT_UPGRADE"
+echo "      Journal=$OPT_JOURNAL Bloat=$OPT_BLOAT Flash=$OPT_FLASH Overlay=$OPT_OVERLAY Desktop=$OPT_DESKTOP GuiZh=$OPT_GUI_ZH Browser=$OPT_BROWSER VMTools=$OPT_VMTOOLS NoUU=$OPT_NO_UU UFW=$OPT_UFW Docker=$OPT_DOCKER Upgrade=$OPT_UPGRADE"
 
 export DEBIAN_FRONTEND=noninteractive
 
@@ -178,7 +207,7 @@ if [[ "$OPT_BASE" == "Y" ]]; then
   fi
   apt-get update -qq
   apt-get install -y -qq --no-install-recommends \
-    ca-certificates curl wget git vim htop tmux jq net-tools gnupg unzip rsync openssh-server >/dev/null
+    ca-certificates curl wget git vim htop tmux jq ripgrep fd-find ncdu iproute2 dnsutils net-tools gnupg unzip rsync openssh-server >/dev/null
   systemctl enable --now ssh >/dev/null 2>&1 || systemctl enable --now sshd >/dev/null 2>&1 || true
 fi
 
@@ -269,11 +298,32 @@ if [[ "$OPT_OVERLAY" == "Y" ]]; then
   fi
 fi
 
-# [8/12] VMware Tools
-echo "[8/12] open-vm-tools ($OPT_VMTOOLS)"
+# [8/12] Optional Desktop Environment + VMware Tools
+echo "[8/12] Desktop ($OPT_DESKTOP / GuiZh=$OPT_GUI_ZH / Browser=$OPT_BROWSER) + open-vm-tools ($OPT_VMTOOLS)"
+if [[ "$OPT_DESKTOP" != "none" ]]; then
+  apt-get update -qq
+  if [[ "$OPT_DESKTOP" == "xfce" ]]; then
+    apt-get install -y -qq --no-install-recommends \
+      xorg lightdm xfce4 xfce4-terminal mousepad thunar-archive-plugin dbus-x11 >/dev/null
+    systemctl set-default graphical.target >/dev/null 2>&1 || true
+  elif [[ "$OPT_DESKTOP" == "kde" ]]; then
+    apt-get install -y -qq --no-install-recommends \
+      xorg sddm kde-plasma-desktop konsole kate >/dev/null
+    systemctl set-default graphical.target >/dev/null 2>&1 || true
+  fi
+  if [[ "$OPT_GUI_ZH" == "Y" ]]; then
+    apt-get install -y -qq --no-install-recommends \
+      fonts-noto-cjk fonts-noto-color-emoji fcitx5 fcitx5-chinese-addons im-config >/dev/null
+  fi
+  if [[ "$OPT_BROWSER" == "Y" ]]; then
+    apt-get install -y -qq --no-install-recommends chromium >/dev/null || \
+      apt-get install -y -qq --no-install-recommends firefox-esr >/dev/null || true
+  fi
+fi
+
 if [[ "$OPT_VMTOOLS" == "Y" ]]; then
   apt-get update -qq
-  if dpkg -l xserver-xorg-core >/dev/null 2>&1 || dpkg -l gdm3 >/dev/null 2>&1; then
+  if [[ "$OPT_DESKTOP" != "none" ]] || dpkg -l xserver-xorg-core >/dev/null 2>&1 || dpkg -l gdm3 >/dev/null 2>&1; then
     apt-get install -y -qq open-vm-tools open-vm-tools-desktop >/dev/null
   else
     apt-get install -y -qq open-vm-tools >/dev/null
