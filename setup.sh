@@ -151,12 +151,12 @@ fi
 ask OPT_VMTOOLS     "8d) Install open-vm-tools (+ desktop extras if GUI enabled)" "Clean shutdown, IP reporting, clipboard and display resize" "Unnecessary on physical hardware" "$DEF_VMTOOLS"
 ask OPT_NO_UU       "9) Disable unattended-upgrades" "Prevents surprise background apt locks/reboots" "No automatic security patches" "$DEF_NO_AUTO_UPG"
 ask OPT_UFW         "10) Enable UFW firewall (allow OpenSSH only)" "Blocks unsolicited inbound traffic" "May block LAN/dev service ports until allowed" N
-ask OPT_DOCKER      "11) Install Docker Engine (official get.docker.com script)" "Ready for containers" "Adds ~400MB disk and daemon overhead" N
+ask_choice OPT_CONTAINER "11) Optional Container Runtime (none / docker / podman)" "docker (~400MB, standard ecosystem); podman (~250MB, daemonless)" "Adds disk/runtime footprint if containers are not needed" "none,docker,podman" "none"
 ask OPT_UPGRADE     "12) Run apt full-upgrade and clean apt cache" "Up-to-date packages and reclaimed cache" "Requires internet and takes 1-3 min" Y
 
 echo
 echo "Plan: Sudo=$OPT_SUDO KeyOnly=$OPT_SSH_KEYONLY Base=$OPT_BASE Mirror=$OPT_MIRROR Sysctl=$OPT_SYSCTL NoSleep=$OPT_NOSLEEP"
-echo "      Journal=$OPT_JOURNAL Bloat=$OPT_BLOAT Flash=$OPT_FLASH Overlay=$OPT_OVERLAY Desktop=$OPT_DESKTOP GuiZh=$OPT_GUI_ZH Browser=$OPT_BROWSER VMTools=$OPT_VMTOOLS NoUU=$OPT_NO_UU UFW=$OPT_UFW Docker=$OPT_DOCKER Upgrade=$OPT_UPGRADE"
+echo "      Journal=$OPT_JOURNAL Bloat=$OPT_BLOAT Flash=$OPT_FLASH Overlay=$OPT_OVERLAY Desktop=$OPT_DESKTOP GuiZh=$OPT_GUI_ZH Browser=$OPT_BROWSER VMTools=$OPT_VMTOOLS NoUU=$OPT_NO_UU UFW=$OPT_UFW Container=$OPT_CONTAINER Upgrade=$OPT_UPGRADE"
 
 export DEBIAN_FRONTEND=noninteractive
 
@@ -345,13 +345,31 @@ if [[ "$OPT_UFW" == "Y" ]]; then
   ufw --force enable >/dev/null
 fi
 
-# [11/12] Docker Engine
-echo "[11/12] Docker Engine ($OPT_DOCKER)"
-if [[ "$OPT_DOCKER" == "Y" ]] && ! command -v docker >/dev/null 2>&1; then
-  curl -fsSL https://get.docker.com | sh
+# [11/12] Optional Container Runtime (none / docker / podman)
+echo "[11/12] Container runtime ($OPT_CONTAINER)"
+if [[ "$OPT_CONTAINER" == "docker" ]]; then
+  if ! command -v docker >/dev/null 2>&1; then
+    curl -fsSL https://get.docker.com | sh
+  fi
   if [[ -n "$LIN_USER" ]] && id "$LIN_USER" >/dev/null 2>&1; then
     usermod -aG docker "$LIN_USER" >/dev/null 2>&1 || true
   fi
+  mkdir -p /etc/docker
+  if [[ ! -f /etc/docker/daemon.json ]]; then
+    cat << 'EOF' > /etc/docker/daemon.json
+{
+  "log-driver": "json-file",
+  "log-opts": {
+    "max-size": "10m",
+    "max-file": "3"
+  }
+}
+EOF
+    systemctl restart docker >/dev/null 2>&1 || true
+  fi
+elif [[ "$OPT_CONTAINER" == "podman" ]]; then
+  apt-get update -qq
+  apt-get install -y -qq --no-install-recommends podman podman-compose >/dev/null
 fi
 
 # [12/12] Upgrade + safe cleanup
