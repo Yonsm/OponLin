@@ -4,7 +4,7 @@ cd "$(dirname "$0")"
 
 DO_FETCH=0
 USE_CN=0
-USE_CLOUD=1
+USE_CLOUD=0
 SERVE_PRESEED=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -17,11 +17,11 @@ while [[ $# -gt 0 ]]; do
     -h|--help)
       cat << 'EOF'
 Usage: ./build.sh [options]
-  --fetch          Download latest official Debian 13 arm64 image (Cloud by default; netinst with --netinst) + verify checksum
-  --netinst        Use traditional netinst ISO + OPONLIN config ISO instead of default Cloud Image + cidata
-  --cn             Use TUNA China mirror for --netinst --fetch (still verifies official SHA256SUMS)
-  --cloud          (Default) Build LinW.vmwarevm from Debian 13 Cloud Image + NoCloud cidata ISO (fast boot)
+  --fetch          Download latest official Debian arm64 netinst ISO (or Cloud image with --cloud) + verify checksum
+  --cn             Use TUNA China mirror for --fetch netinst download (still verifies official SHA256SUMS)
+  --cloud          Optional VM-only fast boot: build LinW.vmwarevm from Debian 13 Cloud Image + NoCloud cidata ISO
   --fetch-cloud    Alias for --fetch --cloud
+  --netinst        (Default) Use universal netinst ISO + OPONLIN config ISO
   --serve-preseed  Serve rendered preseed.cfg over local HTTP (port 8765) for netinst unattended install
 EOF
       exit 0
