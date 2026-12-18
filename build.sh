@@ -37,16 +37,18 @@ set +a
 LINW_ISO_DIR="${LINW_ISO_DIR:-/Volumes/USR/Downloads/Linux}"
 mkdir -p "$LINW_ISO_DIR"
 
-# Optional: download latest official Debian arm64 netinst ISO + SHA256 verify
+# Optional: download latest official Debian arm64 netinst ISO + official SHA256 verify
 if [[ "$DO_FETCH" == "1" ]]; then
-  BASE="https://cdimage.debian.org/debian-cd/current/arm64/iso-cd"
-  SUMS=$(curl -fsSL "$BASE/SHA256SUMS")
+  OFFICIAL_BASE="https://cdimage.debian.org/debian-cd/current/arm64/iso-cd"
+  DL_BASE="${LIN_CD_MIRROR:+${LIN_CD_MIRROR%/}/current/arm64/iso-cd}"
+  DL_BASE="${DL_BASE:-$OFFICIAL_BASE}"
+  SUMS=$(curl -fsSL "$OFFICIAL_BASE/SHA256SUMS")
   LINE=$(printf '%s\n' "$SUMS" | awk '/arm64-netinst\.iso$/{print; exit}')
   EXPECTED=$(printf '%s' "$LINE" | awk '{print $1}')
   ISO_NAME=$(printf '%s' "$LINE" | awk '{print $2}')
   [[ -n "$ISO_NAME" && -n "$EXPECTED" ]] || { echo "Failed to resolve latest Debian arm64 netinst ISO." >&2; exit 1; }
-  echo "Fetching $ISO_NAME ..."
-  curl -fL -C - --retry 5 --retry-delay 2 --progress-bar -o "$LINW_ISO_DIR/$ISO_NAME" "$BASE/$ISO_NAME"
+  echo "Fetching $ISO_NAME from $DL_BASE ..."
+  curl -fL -C - --retry 5 --retry-delay 2 --progress-bar -o "$LINW_ISO_DIR/$ISO_NAME" "$DL_BASE/$ISO_NAME"
   (cd "$LINW_ISO_DIR" && printf '%s  %s\n' "$EXPECTED" "$ISO_NAME" | shasum -a 256 -c -)
   ls -lh "$LINW_ISO_DIR/$ISO_NAME"
 fi
