@@ -156,7 +156,7 @@ OPT_BROWSER="N"
 OPT_AUTOLOGIN="N"
 if [[ "$OPT_DESKTOP" != "none" ]]; then
   ask OPT_AUTOLOGIN "8a) Auto-login GUI as $LIN_USER (X11 session on KDE + disable KDE lock/screen blanking)" "Matches WinW zero-login desktop experience and stable VMware clipboard" "Skips graphical login password prompt" Y
-  ask OPT_GUI_ZH    "8b) Chinese Fonts + Fcitx5 IME (fonts-noto-cjk + fcitx5-chinese-addons)" "Clean CJK rendering and lightweight Shuangpin/Pinyin IME" "Adds ~200-300MB disk" Y
+  ask OPT_GUI_ZH    "8b) Chinese Locale/UI + Fonts + Fcitx5 IME (zh_CN.UTF-8 + fonts-noto-cjk + fcitx5-chinese-addons)" "Full Chinese desktop/browser UI, clean CJK rendering and ready-to-use Pinyin IME" "Adds ~200-300MB disk" Y
   ask OPT_BROWSER   "8c) Install Chromium Browser" "Ready-to-use GUI web browser from official Debian repo" "Adds ~350-450MB disk" Y
 fi
 ask OPT_VMTOOLS     "8d) Install open-vm-tools (+ desktop extras if GUI enabled)" "Clean shutdown, IP reporting, clipboard and display resize" "Unnecessary on physical hardware" "$DEF_VMTOOLS"
@@ -453,6 +453,22 @@ Exec=/opt/oponlin/apply-kde-wallpaper.sh
 X-KDE-Autostart-Phase=2
 OnlyShowIn=KDE;
 EOF
+      if [[ "$MODE_LC" == "linw" ]]; then
+        if command -v kwriteconfig6 >/dev/null 2>&1; then
+          su - "$LIN_USER" -c "kwriteconfig6 --file kdeglobals --group KScreen --key ScaleFactor 1.5" >/dev/null 2>&1 || true
+          su - "$LIN_USER" -c "kwriteconfig6 --file kcmfonts --group General --key forceFontDPI 144" >/dev/null 2>&1 || true
+        else
+          cat << 'EOF' >> "$USER_HOME/.config/kdeglobals"
+
+[KScreen]
+ScaleFactor=1.5
+EOF
+          cat << 'EOF' > "$USER_HOME/.config/kcmfonts"
+[General]
+forceFontDPI=144
+EOF
+        fi
+      fi
       chown -R "$LIN_USER:$LIN_USER" "$USER_HOME/.config"
     fi
   fi
@@ -568,10 +584,11 @@ echo "[12/12] Upgrade + cleanup ($OPT_UPGRADE)"
 if [[ "$OPT_UPGRADE" == "Y" ]]; then
   apt-get update -qq
   apt-get full-upgrade -y -qq
-  apt-get autoremove -y -qq
+  apt-get autoremove --purge -y -qq
 fi
 apt-get clean -qq
-rm -rf /var/lib/apt/lists/*
+rm -rf /var/lib/apt/lists/* /var/log/installer
+command -v fstrim >/dev/null 2>&1 && fstrim -av >/dev/null 2>&1 || true
 
 echo
 echo "Done. Reboot recommended if kernel, grub, overlayroot, or open-vm-tools updated."

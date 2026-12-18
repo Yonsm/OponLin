@@ -5,14 +5,14 @@
 ## 命名约定（LinO / LinW / LinS）
 
 - **`LinO`**：Optane / 小盘低功耗版（默认易失性 `journald`、关闭 swap、禁休眠，多网口主机默认启用 `br0` 二层网桥，可选 `overlayroot` 只读根）
-- **`LinW`**：VMware VM（Apple Silicon VMware Fusion ARM64 虚拟机版，默认 KDE Plasma + 自动登录/永不熄屏 + `open-vm-tools` + 3D 加速）
+- **`LinW`**：VMware VM（Apple Silicon VMware Fusion ARM64 虚拟机版，默认 KDE Plasma + 经典纯蓝背景 `#3A6EA5` + 中文界面/Fcitx5/Chromium + 自动登录/永不熄屏 + `open-vm-tools`/`kscreen` 窗口自适应 + 150% 缩放 + 3D 加速）
 - **`LinS`**：Standard（通用物理机 / VPS 版，默认保留安全自动更新）
 
 ## 文件清单
 
 | 文件 | 作用 |
 |---|---|
-| `setup.sh` | 通用 Debian / Ubuntu 装后优化脚本（利弊交互 `[Y/n/a]` 开关、`-y` 免交互、`--mode LinO\|LinW\|LinS`；覆盖免密 sudo、SSH 公钥与独立加固片段、APT 镜像与安全备份、时区与 CLI 工具、sysctl/BBR、禁休眠/不熄屏、journald 限额、精简服务、`overlayroot`、可选桌面 `none/xfce/kde`（`LinW` 默认 `kde`）+ 中文/Fcitx5/Chromium、`open-vm-tools`、UFW、可选容器 `none/docker/podman` 与升级清理） |
+| `setup.sh` | 通用 Debian / Ubuntu 装后优化脚本（利弊交互 `[Y/n/a]` 开关、`-y` 免交互、`--mode LinO\|LinW\|LinS`；覆盖免密 sudo、SSH 公钥与独立加固片段、APT 镜像与安全备份、时区与 CLI 工具、sysctl/BBR、禁休眠/不熄屏、journald 限额、精简服务、`overlayroot`、可选桌面 `none/xfce/kde`（`LinW` 默认 `kde` 含 `systemsettings`/`kscreen` 与纯蓝壁纸）+ 中文界面/字体/Fcitx5/Chromium、`open-vm-tools`、UFW、可选容器 `none/docker/podman` 与升级清理） |
 | `preseed.cfg` | Debian 12/13 通用无人值守安装应答模板（自动分区、SSH/sudo 基座、`late_command` 拷入 `setup.sh` 与 `authorized_keys`） |
 | `config.example.env` | 配置模板（复制为 `config.env` 后生效，`config.env` 已加入 `.gitignore`） |
 | `build.sh` | 渲染配置、自动拉取最新官方 Debian ARM64 镜像（`--fetch` / `--fetch-cloud`）、生成轻量配置 ISO（`OPONLIN` 或 NoCloud `cidata`），并自适应创建 `LinW.vmwarevm` |
