@@ -194,7 +194,7 @@ echo "[2/12] APT mirror ($OPT_MIRROR)"
 if [[ "$OPT_MIRROR" == "Y" && -n "$LIN_MIRROR" ]]; then
   MIRROR_BASE="${LIN_MIRROR%/}"
   if [[ "$OS_ID" == "debian" ]]; then
-    for f in /etc/apt/sources.list /etc/apt/sources.list.d/debian.sources; do
+    for f in /etc/apt/sources.list /etc/apt/sources.list.d/debian.sources /etc/apt/mirrors/debian.list /etc/apt/mirrors/debian-security.list; do
       if [[ -f "$f" ]]; then
         backup_once "$f"
         sed -i -E "s|https?://(deb|security)\.debian\.org|${MIRROR_BASE}|g" "$f"

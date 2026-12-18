@@ -57,15 +57,26 @@ if [[ "$DO_FETCH" == "1" ]]; then
   ls -lh "$LINW_ISO_DIR/$ISO_NAME"
 fi
 
-# Optional: download latest official Debian 13 trixie generic arm64 raw cloud image + SHA512 verify
+# Optional: download latest official Debian 13 trixie generic arm64 cloud image (tar.xz ~250MB -> raw) + SHA512 verify
 if [[ "$DO_FETCH_CLOUD" == "1" ]]; then
   BASE="https://cloud.debian.org/images/cloud/trixie/latest"
+  TAR_NAME="debian-13-generic-arm64.tar.xz"
   IMG_NAME="debian-13-generic-arm64.raw"
-  EXPECTED=$(curl -fsSL "$BASE/SHA512SUMS" | awk -v f="$IMG_NAME" '$2==f{print $1; exit}')
-  [[ -n "$EXPECTED" ]] || { echo "Failed to resolve $IMG_NAME checksum." >&2; exit 1; }
-  echo "Fetching $IMG_NAME ..."
-  curl -fL -C - --retry 5 --retry-delay 2 --progress-bar -o "$LINW_ISO_DIR/$IMG_NAME" "$BASE/$IMG_NAME"
-  (cd "$LINW_ISO_DIR" && printf '%s  %s\n' "$EXPECTED" "$IMG_NAME" | shasum -a 512 -c -)
+  EXPECTED=$(curl -fsSL "$BASE/SHA512SUMS" | awk -v f="$TAR_NAME" '$2==f{print $1; exit}')
+  if [[ -n "$EXPECTED" ]]; then
+    echo "Fetching $TAR_NAME ..."
+    curl -fL -C - --retry 5 --retry-delay 2 --progress-bar -o "$LINW_ISO_DIR/$TAR_NAME" "$BASE/$TAR_NAME"
+    (cd "$LINW_ISO_DIR" && printf '%s  %s\n' "$EXPECTED" "$TAR_NAME" | shasum -a 512 -c -)
+    echo "Extracting $TAR_NAME -> $IMG_NAME ..."
+    tar -xJf "$LINW_ISO_DIR/$TAR_NAME" -O disk.raw > "$LINW_ISO_DIR/$IMG_NAME"
+    rm -f "$LINW_ISO_DIR/$TAR_NAME"
+  else
+    EXPECTED=$(curl -fsSL "$BASE/SHA512SUMS" | awk -v f="$IMG_NAME" '$2==f{print $1; exit}')
+    [[ -n "$EXPECTED" ]] || { echo "Failed to resolve $IMG_NAME checksum." >&2; exit 1; }
+    echo "Fetching $IMG_NAME ..."
+    curl -fL -C - --retry 5 --retry-delay 2 --progress-bar -o "$LINW_ISO_DIR/$IMG_NAME" "$BASE/$IMG_NAME"
+    (cd "$LINW_ISO_DIR" && printf '%s  %s\n' "$EXPECTED" "$IMG_NAME" | shasum -a 512 -c -)
+  fi
   ls -lh "$LINW_ISO_DIR/$IMG_NAME"
 fi
 
