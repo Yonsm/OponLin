@@ -389,6 +389,13 @@ EOF
     fi
     if [[ -n "$USER_HOME" ]]; then
       mkdir -p /opt/oponlin "$USER_HOME/.config/autostart"
+      if [[ "$OPT_AUTOLOGIN" == "Y" ]]; then
+        cat << 'EOF' > "$USER_HOME/.config/kwalletrc"
+[Wallet]
+Enabled=false
+First Use=false
+EOF
+      fi
       if [[ "$OPT_NOSLEEP" == "Y" ]]; then
         cat << 'EOF' > "$USER_HOME/.config/kscreenlockerrc"
 [Daemon]
@@ -510,6 +517,10 @@ EOF
   if [[ "$OPT_BROWSER" == "Y" ]]; then
     if apt_install chromium; then
       [[ "$OPT_GUI_ZH" == "Y" ]] && apt_install chromium-l10n || true
+      if [[ "$OPT_AUTOLOGIN" == "Y" ]]; then
+        mkdir -p /etc/chromium.d
+        echo 'export CHROMIUM_FLAGS="$CHROMIUM_FLAGS --password-store=basic"' > /etc/chromium.d/90-oponlin
+      fi
     else
       apt_install firefox-esr || true
     fi
