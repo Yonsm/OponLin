@@ -69,7 +69,8 @@ backup_once() {
   local src="$1"
   [[ -f "$src" ]] || return 0
   mkdir -p "$BACKUP_DIR"
-  local dst="$BACKUP_DIR/$(echo "${src#/}" | tr '/' '_').orig"
+  local dst
+  dst="$BACKUP_DIR/$(echo "${src#/}" | tr '/' '_').orig"
   [[ -f "$dst" ]] || cp -p "$src" "$dst"
 }
 
@@ -365,14 +366,16 @@ EOF
     fi
   elif [[ "$OPT_DESKTOP" == "kde" ]]; then
     apt-get install -y -qq --no-install-recommends \
-      xorg sddm kde-plasma-desktop dolphin konsole kate plasma-nm >/dev/null
+      xorg sddm kde-plasma-desktop kwin-x11 dolphin konsole kate plasma-nm >/dev/null
     systemctl set-default graphical.target >/dev/null 2>&1 || true
     if [[ "$OPT_AUTOLOGIN" == "Y" && -n "$LIN_USER" ]]; then
+      KDE_SESSION="plasma"
+      [[ -f /usr/share/xsessions/plasmax11.desktop ]] && KDE_SESSION="plasmax11"
       mkdir -p /etc/sddm.conf.d
       cat << EOF > /etc/sddm.conf.d/90-oponlin.conf
 [Autologin]
 User=$LIN_USER
-Session=plasmax11
+Session=$KDE_SESSION
 EOF
     fi
     if [[ "$OPT_NOSLEEP" == "Y" && -n "$LIN_USER" ]] && id "$LIN_USER" >/dev/null 2>&1; then
@@ -397,6 +400,9 @@ EOF
   if [[ "$OPT_GUI_ZH" == "Y" ]]; then
     apt-get install -y -qq --no-install-recommends \
       fonts-noto-cjk fonts-noto-color-emoji fcitx5 fcitx5-chinese-addons im-config >/dev/null
+    if [[ -n "$LIN_USER" ]] && id "$LIN_USER" >/dev/null 2>&1 && command -v im-config >/dev/null 2>&1; then
+      su - "$LIN_USER" -c "im-config -n fcitx5" >/dev/null 2>&1 || true
+    fi
   fi
   if [[ "$OPT_BROWSER" == "Y" ]]; then
     apt-get install -y -qq --no-install-recommends chromium >/dev/null || \
