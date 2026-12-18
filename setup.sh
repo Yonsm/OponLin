@@ -394,7 +394,7 @@ DimDisplayWhenIdle=false
 [AC][SuspendAndShutdown]
 AutoSuspendAction=0
 EOF
-      chown -R "$LIN_USER:$LIN_USER" "$USER_HOME/.config/kscreenlockerrc" "$USER_HOME/.config/powerdevilrc"
+      chown -R "$LIN_USER:$LIN_USER" "$USER_HOME/.config"
     fi
   fi
   if [[ "$OPT_GUI_ZH" == "Y" ]]; then
