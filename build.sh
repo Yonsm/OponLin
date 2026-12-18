@@ -4,13 +4,14 @@ cd "$(dirname "$0")"
 
 DO_FETCH=0
 DO_FETCH_CLOUD=0
+USE_CN=0
 USE_CLOUD=0
 SERVE_PRESEED=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --fetch) DO_FETCH=1; shift ;;
     --fetch-cloud) DO_FETCH_CLOUD=1; shift ;;
-    --cn) LIN_CD_MIRROR="https://mirrors.tuna.tsinghua.edu.cn/debian-cd"; shift ;;
+    --cn) USE_CN=1; shift ;;
     --cloud) USE_CLOUD=1; shift ;;
     --serve-preseed) SERVE_PRESEED=1; shift ;;
     -h|--help)
@@ -37,6 +38,7 @@ export STAGE="/tmp/oponlin_stage"
 set +a
 
 LINW_ISO_DIR="${LINW_ISO_DIR:-/Volumes/USR/Downloads/Linux}"
+[[ "$USE_CN" == "1" && -z "${LIN_CD_MIRROR:-}" ]] && LIN_CD_MIRROR="https://mirrors.tuna.tsinghua.edu.cn/debian-cd"
 mkdir -p "$LINW_ISO_DIR"
 
 # Optional: download latest official Debian arm64 netinst ISO + official SHA256 verify
