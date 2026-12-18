@@ -1,0 +1,260 @@
+#!/usr/bin/env bash
+# ============================================================
+#  OponLin setup.sh - Universal Debian/Ubuntu post-install
+#    LinO (Optane/Small) : common + flash-friendly + volatile journal
+#    LinW (VMware VM)    : common + open-vm-tools
+#    LinS (Standard/VPS) : common only
+#  Run as root (or via sudo). Args: -y/--yes, --mode LinO|LinW|LinS
+# ============================================================
+set -euo pipefail
+
+AUTO=0
+MODE=""
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -y|--yes) AUTO=1; shift ;;
+    --mode) MODE="${2:-}"; shift 2 ;;
+    --mode=*) MODE="${1#*=}"; shift ;;
+    -h|--help)
+      echo "Usage: sudo ./setup.sh [-y|--yes] [--mode LinO|LinW|LinS]"
+      exit 0
+      ;;
+    *) echo "Unknown argument: $1" >&2; exit 1 ;;
+  esac
+done
+
+if [[ "${EUID:-$(id -u)}" -ne 0 ]]; then
+  echo "Please run as root (e.g. sudo ./setup.sh)." >&2
+  exit 1
+fi
+
+SD="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+HOST_NOW="$(hostname -s 2>/dev/null || echo LinS)"
+[[ -z "$MODE" ]] && MODE="$HOST_NOW"
+
+# Defaults (replaced by build.sh when packaged, or overridden by config.env)
+LIN_USER="__USER__"
+LIN_FULLNAME="__FULLNAME__"
+LIN_TZ="__TZ__"
+LIN_MIRROR="__MIRROR__"
+[[ "$LIN_USER" == "__USER__" ]] && LIN_USER="${SUDO_USER:-admin}"
+[[ "$LIN_FULLNAME" == "__FULLNAME__" ]] && LIN_FULLNAME="Yonsm"
+[[ "$LIN_TZ" == "__TZ__" ]] && LIN_TZ="Asia/Shanghai"
+[[ "$LIN_MIRROR" == "__MIRROR__" ]] && LIN_MIRROR=""
+
+if [[ -f "$SD/config.env" ]]; then
+  # shellcheck disable=SC1091
+  source "$SD/config.env"
+fi
+
+# Detect OS (Debian / Ubuntu / apt-based)
+OS_ID="unknown"
+OS_VER=""
+OS_CODENAME=""
+if [[ -f /etc/os-release ]]; then
+  # shellcheck disable=SC1091
+  source /etc/os-release
+  OS_ID="${ID:-unknown}"
+  OS_VER="${VERSION_ID:-}"
+  OS_CODENAME="${VERSION_CODENAME:-}"
+fi
+if ! command -v apt-get >/dev/null 2>&1; then
+  echo "OponLin setup.sh currently supports apt-based distros (Debian/Ubuntu). Detected: $OS_ID" >&2
+  exit 1
+fi
+
+SKIP_ASK="$AUTO"
+ask() {
+  local var="$1" title="$2" pro="$3" con="$4" def="$5" ans=""
+  printf -v "$var" '%s' "$def"
+  [[ "$SKIP_ASK" == "1" ]] && return 0
+  echo
+  echo "$title"
+  echo "   + Pro: $pro"
+  echo "   - Con: $con"
+  if [[ "$def" == "Y" ]]; then
+    read -r -p "   Apply? [Y/n/a]: " ans || true
+  else
+    read -r -p "   Apply? [y/N/a]: " ans || true
+  fi
+  ans="${ans// /}"
+  case "${ans:0:1}" in
+    y|Y) printf -v "$var" 'Y' ;;
+    n|N) printf -v "$var" 'N' ;;
+    a|A) SKIP_ASK=1 ;;
+  esac
+}
+
+echo "Machine: $HOST_NOW (Mode: $MODE, OS: $OS_ID $OS_VER $OS_CODENAME, Arch: $(uname -m))"
+[[ "$SKIP_ASK" == "0" ]] && echo "Press Enter for default, y/n to choose, or a to accept all remaining defaults."
+
+DEF_MIRROR="N"
+[[ -n "$LIN_MIRROR" ]] && DEF_MIRROR="Y"
+DEF_VOLATILE="N"
+[[ "${MODE,,}" == "lino" ]] && DEF_VOLATILE="Y"
+DEF_VMTOOLS="N"
+[[ "${MODE,,}" == "linw" ]] && DEF_VMTOOLS="Y"
+DEF_NO_AUTO_UPG="Y"
+[[ "${MODE,,}" == "lins" ]] && DEF_NO_AUTO_UPG="N"
+
+ask OPT_SUDO     "1) Passwordless sudo + SSH key setup (authorized_keys)" "Zero password friction for admin automation" "Lower local privilege barrier on shared hosts" Y
+ask OPT_BASE     "2) Timezone ($LIN_TZ) + basic CLI toolkit (curl/git/vim/htop/tmux/jq/rsync)" "Ready-to-use ops environment" "Adds ~50-100MB packages" Y
+ask OPT_MIRROR   "3) Switch APT mirror (${LIN_MIRROR:-official})" "Faster package downloads in China" "Overwrites default mirror URLs" "$DEF_MIRROR"
+ask OPT_SYSCTL   "4) Sysctl tuning (BBR + fq, inotify watches, lower swappiness)" "Better TCP throughput and dev ergonomics" "Modifies kernel network defaults" Y
+ask OPT_JOURNAL  "5) Cap systemd-journald size (64MB; volatile on LinO)" "Prevents log bloat and SSD writes" "Shorter persistent log retention" Y
+ask OPT_BLOAT    "6) Disable unused background services (bluetooth/cups/avahi/ModemManager)" "Lower RAM and fewer idle processes" "Disables printing, mDNS, Bluetooth if used" Y
+ask OPT_FLASH    "7) Flash/small-disk optimizations (noatime hint + disable swap)" "Reduces writes on Optane/eMMC/SD drives" "Higher OOM risk on low-RAM hosts" "$DEF_VOLATILE"
+ask OPT_VMTOOLS  "8) Install open-vm-tools (for VMware Fusion/ESXi)" "Clean shutdown, IP reporting, time sync" "Unnecessary on physical hardware" "$DEF_VMTOOLS"
+ask OPT_NO_UU    "9) Disable unattended-upgrades" "Prevents surprise background apt locks/reboots" "No automatic security patches" "$DEF_NO_AUTO_UPG"
+ask OPT_UFW      "10) Enable UFW firewall (allow OpenSSH only)" "Blocks unsolicited inbound traffic" "May block LAN/dev service ports until allowed" N
+ask OPT_DOCKER   "11) Install Docker Engine (official get.docker.com script)" "Ready for containers" "Adds ~400MB disk and daemon overhead" N
+ask OPT_UPGRADE  "12) Run apt full-upgrade and clean apt cache" "Up-to-date packages and reclaimed cache" "Requires internet and takes 1-3 min" Y
+
+echo
+echo "Plan: Sudo=$OPT_SUDO Base=$OPT_BASE Mirror=$OPT_MIRROR Sysctl=$OPT_SYSCTL Journal=$OPT_JOURNAL Bloat=$OPT_BLOAT"
+echo "      Flash=$OPT_FLASH VMTools=$OPT_VMTOOLS NoUU=$OPT_NO_UU UFW=$OPT_UFW Docker=$OPT_DOCKER Upgrade=$OPT_UPGRADE"
+
+export DEBIAN_FRONTEND=noninteractive
+
+# [1/12] Passwordless sudo + SSH authorized_keys
+echo
+echo "[1/12] Sudo + SSH keys ($OPT_SUDO)"
+if [[ "$OPT_SUDO" == "Y" && -n "$LIN_USER" ]] && id "$LIN_USER" >/dev/null 2>&1; then
+  echo "$LIN_USER ALL=(ALL) NOPASSWD:ALL" > /etc/sudoers.d/90-oponlin
+  chmod 0440 /etc/sudoers.d/90-oponlin
+  if [[ -f "$SD/authorized_keys" ]]; then
+    USER_HOME="$(getent passwd "$LIN_USER" | cut -d: -f6)"
+    mkdir -p "$USER_HOME/.ssh"
+    cp "$SD/authorized_keys" "$USER_HOME/.ssh/authorized_keys"
+    chmod 700 "$USER_HOME/.ssh"
+    chmod 600 "$USER_HOME/.ssh/authorized_keys"
+    chown -R "$LIN_USER:$LIN_USER" "$USER_HOME/.ssh"
+  fi
+fi
+
+# [2/12] APT mirror (optional)
+echo "[2/12] APT mirror ($OPT_MIRROR)"
+if [[ "$OPT_MIRROR" == "Y" && -n "$LIN_MIRROR" ]]; then
+  MIRROR_BASE="${LIN_MIRROR%/}"
+  if [[ "$OS_ID" == "debian" ]]; then
+    for f in /etc/apt/sources.list /etc/apt/sources.list.d/debian.sources; do
+      [[ -f "$f" ]] && sed -i.bak -E "s|https?://(deb|security)\.debian\.org|${MIRROR_BASE}|g" "$f"
+    done
+  elif [[ "$OS_ID" == "ubuntu" ]]; then
+    for f in /etc/apt/sources.list /etc/apt/sources.list.d/ubuntu.sources; do
+      [[ -f "$f" ]] && sed -i.bak -E "s|https?://([a-z0-9-]+\.)?(archive|security|ports)\.ubuntu\.com|${MIRROR_BASE}|g" "$f"
+    done
+  fi
+fi
+
+# [3/12] Timezone + base CLI tools
+echo "[3/12] Timezone + base CLI toolkit ($OPT_BASE)"
+if [[ "$OPT_BASE" == "Y" ]]; then
+  if command -v timedatectl >/dev/null 2>&1 && [[ -f "/usr/share/zoneinfo/$LIN_TZ" ]]; then
+    timedatectl set-timezone "$LIN_TZ" >/dev/null 2>&1 || true
+  fi
+  apt-get update -qq
+  apt-get install -y -qq --no-install-recommends \
+    ca-certificates curl wget git vim htop tmux jq net-tools gnupg unzip rsync openssh-server >/dev/null
+  systemctl enable --now ssh >/dev/null 2>&1 || systemctl enable --now sshd >/dev/null 2>&1 || true
+fi
+
+# [4/12] Sysctl tuning
+echo "[4/12] Sysctl tuning ($OPT_SYSCTL)"
+if [[ "$OPT_SYSCTL" == "Y" ]]; then
+  cat << 'EOF' > /etc/sysctl.d/90-oponlin.conf
+net.core.default_qdisc = fq
+net.ipv4.tcp_congestion_control = bbr
+fs.inotify.max_user_watches = 524288
+vm.swappiness = 10
+EOF
+  sysctl --system >/dev/null 2>&1 || true
+fi
+
+# [5/12] Journald cap
+echo "[5/12] Journald limits ($OPT_JOURNAL)"
+if [[ "$OPT_JOURNAL" == "Y" ]]; then
+  mkdir -p /etc/systemd/journald.conf.d
+  if [[ "$OPT_FLASH" == "Y" ]]; then
+    cat << 'EOF' > /etc/systemd/journald.conf.d/90-oponlin.conf
+[Journal]
+Storage=volatile
+RuntimeMaxUse=32M
+EOF
+  else
+    cat << 'EOF' > /etc/systemd/journald.conf.d/90-oponlin.conf
+[Journal]
+SystemMaxUse=64M
+RuntimeMaxUse=32M
+EOF
+  fi
+  systemctl restart systemd-journald >/dev/null 2>&1 || true
+fi
+
+# [6/12] Disable unused services
+echo "[6/12] Disable unused services ($OPT_BLOAT)"
+if [[ "$OPT_BLOAT" == "Y" ]]; then
+  for svc in bluetooth cups cups-browsed avahi-daemon ModemManager; do
+    if systemctl list-unit-files "${svc}.service" >/dev/null 2>&1; then
+      systemctl disable --now "${svc}.service" >/dev/null 2>&1 || true
+    fi
+  done
+fi
+
+# [7/12] Flash / small-disk optimization
+echo "[7/12] Flash/small-disk optimizations ($OPT_FLASH)"
+if [[ "$OPT_FLASH" == "Y" ]]; then
+  swapoff -a >/dev/null 2>&1 || true
+  if [[ -f /etc/fstab ]]; then
+    sed -i.bak -E 's|^([^#].*[[:space:]]+swap[[:space:]].*)|# \1|' /etc/fstab
+  fi
+  echo "  Tip: add 'noatime' to root mount options in /etc/fstab if using SD/Optane/eMMC."
+fi
+
+# [8/12] VMware Tools
+echo "[8/12] open-vm-tools ($OPT_VMTOOLS)"
+if [[ "$OPT_VMTOOLS" == "Y" ]]; then
+  apt-get update -qq
+  if dpkg -l xserver-xorg-core >/dev/null 2>&1 || dpkg -l gdm3 >/dev/null 2>&1; then
+    apt-get install -y -qq open-vm-tools open-vm-tools-desktop >/dev/null
+  else
+    apt-get install -y -qq open-vm-tools >/dev/null
+  fi
+  systemctl enable --now open-vm-tools >/dev/null 2>&1 || true
+fi
+
+# [9/12] Unattended-upgrades
+echo "[9/12] Disable unattended-upgrades ($OPT_NO_UU)"
+if [[ "$OPT_NO_UU" == "Y" ]]; then
+  systemctl disable --now unattended-upgrades apt-daily.timer apt-daily-upgrade.timer >/dev/null 2>&1 || true
+fi
+
+# [10/12] UFW firewall
+echo "[10/12] UFW firewall ($OPT_UFW)"
+if [[ "$OPT_UFW" == "Y" ]]; then
+  apt-get install -y -qq ufw >/dev/null
+  ufw allow OpenSSH >/dev/null
+  ufw --force enable >/dev/null
+fi
+
+# [11/12] Docker Engine
+echo "[11/12] Docker Engine ($OPT_DOCKER)"
+if [[ "$OPT_DOCKER" == "Y" ]] && ! command -v docker >/dev/null 2>&1; then
+  curl -fsSL https://get.docker.com | sh
+  if [[ -n "$LIN_USER" ]] && id "$LIN_USER" >/dev/null 2>&1; then
+    usermod -aG docker "$LIN_USER" >/dev/null 2>&1 || true
+  fi
+fi
+
+# [12/12] Upgrade + cleanup
+echo "[12/12] Upgrade + cleanup ($OPT_UPGRADE)"
+if [[ "$OPT_UPGRADE" == "Y" ]]; then
+  apt-get update -qq
+  apt-get full-upgrade -y -qq
+  apt-get autoremove -y -qq
+fi
+apt-get clean -qq
+rm -rf /var/lib/apt/lists/* /tmp/*
+
+echo
+echo "Done. Reboot recommended if kernel or open-vm-tools updated."
