@@ -396,17 +396,107 @@ AutoSuspendAction=0
 EOF
       chown -R "$LIN_USER:$LIN_USER" "$USER_HOME/.config"
     fi
+    if [[ -n "$LIN_USER" ]] && id "$LIN_USER" >/dev/null 2>&1; then
+      USER_HOME="$(getent passwd "$LIN_USER" | cut -d: -f6)"
+      mkdir -p /opt/oponlin "$USER_HOME/.config/autostart"
+      cat << 'EOF' > /opt/oponlin/apply-kde-wallpaper.sh
+#!/usr/bin/env bash
+set -e
+RC="$HOME/.config/plasma-org.kde.plasma.desktop-appletsrc"
+for _ in $(seq 1 30); do
+  [[ -s "$RC" ]] && grep -q 'wallpaperplugin=' "$RC" && break
+  sleep 1
+done
+[[ -s "$RC" ]] || exit 0
+python3 - "$RC" << 'PY'
+import re, sys
+p = sys.argv[1]
+with open(p, 'r', encoding='utf-8') as f:
+    s = f.read()
+ids = [m.group(1) for m in re.finditer(r'(?m)^\[Containments\]\[(\d+)\]\n(.*?)(?=\n\[|\Z)', s, re.S)
+       if 'plugin=org.kde.plasma.folder' in m.group(2) or 'plugin=org.kde.desktopcontainment' in m.group(2)]
+for cid in ids:
+    pat = rf'(?ms)(^\[Containments\]\[{cid}\]\n.*?)(?=\n\[|\Z)'
+    def repl(m):
+        blk = m.group(1)
+        return re.sub(r'(?m)^wallpaperplugin=.*', 'wallpaperplugin=org.kde.color', blk) if re.search(r'(?m)^wallpaperplugin=', blk) else blk.rstrip('\n') + '\nwallpaperplugin=org.kde.color'
+    s = re.sub(pat, repl, s)
+    sec = f'[Containments][{cid}][Wallpaper][org.kde.color][General]'
+    if sec in s:
+        s = re.sub(rf'(?ms)^\[Containments\]\[{cid}\]\[Wallpaper\]\[org\.kde\.color\]\[General\]\n.*?(?=\n\[|\Z)', f'{sec}\nColor=29,153,243\n', s)
+    else:
+        s = s.rstrip('\n') + f'\n\n{sec}\nColor=29,153,243\n'
+with open(p, 'w', encoding='utf-8') as f:
+    f.write(s)
+PY
+rm -f "$HOME/.config/autostart/oponlin-wallpaper.desktop"
+systemctl --user restart plasma-plasmashell.service >/dev/null 2>&1 || true
+EOF
+      chmod +x /opt/oponlin/apply-kde-wallpaper.sh
+      cat << 'EOF' > "$USER_HOME/.config/autostart/oponlin-wallpaper.desktop"
+[Desktop Entry]
+Type=Application
+Name=OponLin Solid Blue Wallpaper
+Exec=/opt/oponlin/apply-kde-wallpaper.sh
+X-KDE-Autostart-Phase=2
+OnlyShowIn=KDE;
+EOF
+      chown -R "$LIN_USER:$LIN_USER" "$USER_HOME/.config"
+    fi
   fi
   if [[ "$OPT_GUI_ZH" == "Y" ]]; then
     apt-get install -y -qq --no-install-recommends \
-      fonts-noto-cjk fonts-noto-color-emoji fcitx5 fcitx5-chinese-addons im-config >/dev/null
-    if [[ -n "$LIN_USER" ]] && id "$LIN_USER" >/dev/null 2>&1 && command -v im-config >/dev/null 2>&1; then
-      su - "$LIN_USER" -c "im-config -n fcitx5" >/dev/null 2>&1 || true
+      locales fonts-noto-cjk fonts-noto-color-emoji fcitx5 fcitx5-chinese-addons \
+      fcitx5-frontend-qt6 fcitx5-frontend-gtk3 fcitx5-frontend-gtk4 im-config >/dev/null
+    [[ "$OPT_DESKTOP" == "kde" ]] && apt-get install -y -qq --no-install-recommends kde-config-fcitx5 >/dev/null 2>&1 || true
+    if [[ -f /etc/locale.gen ]]; then
+      sed -i -E 's/^# *(zh_CN\.UTF-8 UTF-8)/\1/' /etc/locale.gen
+      grep -q '^zh_CN\.UTF-8 UTF-8' /etc/locale.gen || echo 'zh_CN.UTF-8 UTF-8' >> /etc/locale.gen
+      locale-gen >/dev/null 2>&1 || true
+    fi
+    command -v localectl >/dev/null 2>&1 && localectl set-locale LANG=zh_CN.UTF-8 >/dev/null 2>&1 || true
+    command -v update-locale >/dev/null 2>&1 && update-locale LANG=zh_CN.UTF-8 LANGUAGE=zh_CN:en_US >/dev/null 2>&1 || true
+    if [[ -n "$LIN_USER" ]] && id "$LIN_USER" >/dev/null 2>&1; then
+      USER_HOME="$(getent passwd "$LIN_USER" | cut -d: -f6)"
+      mkdir -p "$USER_HOME/.config/fcitx5"
+      cat << 'EOF' > "$USER_HOME/.config/plasma-localerc"
+[Formats]
+LANG=zh_CN.UTF-8
+
+[Translations]
+LANGUAGE=zh_CN:en_US
+EOF
+      if [[ ! -f "$USER_HOME/.config/fcitx5/profile" ]]; then
+        cat << 'EOF' > "$USER_HOME/.config/fcitx5/profile"
+[Groups/0]
+Name=Default
+Default Layout=us
+DefaultIM=pinyin
+
+[Groups/0/Items/0]
+Name=keyboard-us
+Layout=
+
+[Groups/0/Items/1]
+Name=pinyin
+Layout=
+
+[GroupOrder]
+0=Default
+EOF
+      fi
+      chown -R "$LIN_USER:$LIN_USER" "$USER_HOME/.config"
+      if command -v im-config >/dev/null 2>&1; then
+        su - "$LIN_USER" -c "im-config -n fcitx5" >/dev/null 2>&1 || true
+      fi
     fi
   fi
   if [[ "$OPT_BROWSER" == "Y" ]]; then
-    apt-get install -y -qq --no-install-recommends chromium >/dev/null || \
+    if apt-get install -y -qq --no-install-recommends chromium >/dev/null; then
+      [[ "$OPT_GUI_ZH" == "Y" ]] && apt-get install -y -qq --no-install-recommends chromium-l10n >/dev/null 2>&1 || true
+    else
       apt-get install -y -qq --no-install-recommends firefox-esr >/dev/null || true
+    fi
   fi
 fi
 
