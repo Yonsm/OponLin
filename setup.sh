@@ -423,9 +423,9 @@ for cid in ids:
     s = re.sub(pat, repl, s)
     sec = f'[Containments][{cid}][Wallpaper][org.kde.color][General]'
     if sec in s:
-        s = re.sub(rf'(?ms)^\[Containments\]\[{cid}\]\[Wallpaper\]\[org\.kde\.color\]\[General\]\n.*?(?=\n\[|\Z)', f'{sec}\nColor=29,153,243\n', s)
+        s = re.sub(rf'(?ms)^\[Containments\]\[{cid}\]\[Wallpaper\]\[org\.kde\.color\]\[General\]\n.*?(?=\n\[|\Z)', f'{sec}\nColor=58,110,165\n', s)
     else:
-        s = s.rstrip('\n') + f'\n\n{sec}\nColor=29,153,243\n'
+        s = s.rstrip('\n') + f'\n\n{sec}\nColor=58,110,165\n'
 m = re.search(r'(?m)^\[Containments\]\[(\d+)\]\[Applets\]\[(\d+)\]\n(?:[^\[]*?)plugin=org\.kde\.plasma\.icontasks\b', s)
 if m:
     c, a = m.group(1), m.group(2)
