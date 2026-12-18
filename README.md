@@ -28,25 +28,25 @@ cp config.example.env config.env
 
 ### 2. LinW（VMware Fusion ARM64 虚拟机）
 
-**方式 A：原版 `netinst` ISO（传统完整安装）**
+**方式 A：官方 Cloud Image + NoCloud `cidata`（默认推荐，十几秒开机即用，零安装交互）**
 
 ```bash
-./build.sh --fetch   # 自动下载官方最新版 debian-*-arm64-netinst.iso 并校验 SHA256，同时生成配置 ISO 与 LinW.vmwarevm
+./build.sh --fetch   # 自动下载官方最新版 Debian 13 ARM64 Cloud 镜像并校验 SHA512，生成 cidata 配置 ISO 与 LinW.vmwarevm
 ```
 
-如需全程无人值守，可在宿主机另开终端运行 `./build.sh --serve-preseed`，按提示在 GRUB 追加 `auto=true priority=critical url=...`。装完进入系统后运行：
+开机自动注入用户、SSH 公钥并拷入 `/opt/oponlin/setup.sh`，SSH 登录后直接运行：
 
 ```bash
 sudo /opt/oponlin/setup.sh -y --mode LinW
 ```
 
-**方式 B：官方 Cloud Image + NoCloud `cidata`（十几秒开机即用，零安装交互）**
+**方式 B：原版 `netinst` ISO（传统完整安装）**
 
 ```bash
-./build.sh --fetch-cloud --cloud
+./build.sh --netinst --fetch --cn   # 拉取官方 arm64-netinst.iso（清华源加速 + 官方 SHA256 校验）并生成 OPONLIN 配置 ISO
 ```
 
-开机自动注入用户、SSH 公钥并挂载拷入 `/opt/oponlin/setup.sh`，SSH 登录后直接运行 `sudo /opt/oponlin/setup.sh -y --mode LinW`。
+如需全程无人值守，可在宿主机另开终端运行 `./build.sh --serve-preseed`，按提示在 GRUB 追加 `auto=true priority=critical url=...`。装完进入系统后运行 `sudo /opt/oponlin/setup.sh -y --mode LinW`。
 
 ### 3. LinO / LinS（物理机 / VPS / 既有 Ubuntu）
 

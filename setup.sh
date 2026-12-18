@@ -524,6 +524,14 @@ if [[ "$OPT_VMTOOLS" == "Y" ]]; then
     apt-get install -y -qq open-vm-tools >/dev/null
   fi
   systemctl enable --now open-vm-tools >/dev/null 2>&1 || true
+  if command -v vmhgfs-fuse >/dev/null 2>&1; then
+    mkdir -p /mnt/hgfs
+    if [[ -f /etc/fstab ]] && ! grep -q '[[:space:]]/mnt/hgfs[[:space:]]' /etc/fstab; then
+      backup_once /etc/fstab
+      echo '.host:/ /mnt/hgfs fuse.vmhgfs-fuse allow_other,nofail,x-systemd.automount 0 0' >> /etc/fstab
+      systemctl daemon-reload >/dev/null 2>&1 || true
+    fi
+  fi
 fi
 
 # [9/12] Unattended-upgrades

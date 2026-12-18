@@ -3,24 +3,25 @@ set -euo pipefail
 cd "$(dirname "$0")"
 
 DO_FETCH=0
-DO_FETCH_CLOUD=0
 USE_CN=0
-USE_CLOUD=0
+USE_CLOUD=1
 SERVE_PRESEED=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --fetch) DO_FETCH=1; shift ;;
-    --fetch-cloud) DO_FETCH_CLOUD=1; shift ;;
+    --fetch-cloud) DO_FETCH=1; USE_CLOUD=1; shift ;;
     --cn) USE_CN=1; shift ;;
     --cloud) USE_CLOUD=1; shift ;;
+    --netinst) USE_CLOUD=0; shift ;;
     --serve-preseed) SERVE_PRESEED=1; shift ;;
     -h|--help)
       cat << 'EOF'
 Usage: ./build.sh [options]
-  --fetch          Download latest official Debian arm64 netinst ISO into LINW_ISO_DIR + SHA256 verify
-  --cn             Use TUNA China mirror for --fetch download (still verifies official SHA256SUMS)
-  --fetch-cloud    Download latest official Debian 13 generic arm64 raw cloud image + SHA512 verify
-  --cloud          Build LinW.vmwarevm from Debian cloud raw image + NoCloud cidata ISO (fast boot)
+  --fetch          Download latest official Debian 13 arm64 image (Cloud by default; netinst with --netinst) + verify checksum
+  --netinst        Use traditional netinst ISO + OPONLIN config ISO instead of default Cloud Image + cidata
+  --cn             Use TUNA China mirror for --netinst --fetch (still verifies official SHA256SUMS)
+  --cloud          (Default) Build LinW.vmwarevm from Debian 13 Cloud Image + NoCloud cidata ISO (fast boot)
+  --fetch-cloud    Alias for --fetch --cloud
   --serve-preseed  Serve rendered preseed.cfg over local HTTP (port 8765) for netinst unattended install
 EOF
       exit 0
@@ -43,7 +44,7 @@ LINW_ISO_DIR="${LINW_ISO_DIR:-/Volumes/USR/Downloads/Linux}"
 mkdir -p "$LINW_ISO_DIR"
 
 # Optional: download latest official Debian arm64 netinst ISO + official SHA256 verify
-if [[ "$DO_FETCH" == "1" ]]; then
+if [[ "$DO_FETCH" == "1" && "$USE_CLOUD" == "0" ]]; then
   OFFICIAL_BASE="https://cdimage.debian.org/debian-cd/current/arm64/iso-cd"
   DL_BASE="${LIN_CD_MIRROR:+${LIN_CD_MIRROR%/}/current/arm64/iso-cd}"
   DL_BASE="${DL_BASE:-$OFFICIAL_BASE}"
@@ -59,7 +60,7 @@ if [[ "$DO_FETCH" == "1" ]]; then
 fi
 
 # Optional: download latest official Debian 13 trixie generic arm64 cloud image (tar.xz ~250MB -> raw) + SHA512 verify
-if [[ "$DO_FETCH_CLOUD" == "1" ]]; then
+if [[ "$DO_FETCH" == "1" && "$USE_CLOUD" == "1" ]]; then
   BASE="https://cloud.debian.org/images/cloud/trixie/latest"
   TAR_NAME="debian-13-generic-arm64.tar.xz"
   IMG_NAME="debian-13-generic-arm64.raw"
@@ -103,7 +104,7 @@ fi
 
 # 2. 渲染 setup.sh、preseed.cfg 与 NoCloud cloud-init (user-data / meta-data)
 python3 - << 'PY'
-import os
+import base64, os
 from urllib.parse import urlparse
 
 stage = os.environ['STAGE']
@@ -122,6 +123,7 @@ reps = {
     '__USER__': user,
     '__FULLNAME__': fullname,
     '__PASS__': password,
+    '__PASS_B64__': base64.b64encode(f'{user}:{password}\n'.encode('utf-8')).decode('ascii'),
     '__HOST__': host,
     '__TZ__': tz,
     '__MIRROR__': mirror,
