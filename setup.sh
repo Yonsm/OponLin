@@ -223,6 +223,27 @@ DEF_SSH_KEYS="N"
 [[ -f "$SD/authorized_keys" ]] && DEF_SSH_KEYS="Y"
 
 OPT_SUDO="N"; OPT_SSH_KEYS="N"; OPT_SSH_KEYONLY="N"; OPT_BASE="N"; OPT_MIRROR="N"; OPT_SYSCTL="N"; OPT_NOSLEEP="N"; OPT_JOURNAL="N"; OPT_BLOAT="N"; OPT_FLASH="N"; OPT_OVERLAY="N"; OPT_BRIDGE="N"; OPT_DESKTOP="none"; OPT_AUTOLOGIN="N"; OPT_GUI_ZH="N"; OPT_SHUANGPIN="N"; OPT_BROWSER="N"; OPT_VMTOOLS="N"; OPT_NO_UU="N"; OPT_UFW="N"; OPT_CONTAINER="none"; OPT_UPGRADE="N"
+ask OPT_SUDO \
+  "1) 配置免密 sudo" "1) Passwordless sudo" \
+  "" "" "" "" Y
+ask OPT_SSH_KEYS \
+  "1a) 写入 SSH 公钥（authorized_keys）" "1a) Install SSH public keys (authorized_keys)" \
+  "" "" "" "" "$DEF_SSH_KEYS"
+ask OPT_SSH_KEYONLY \
+  "1b) 加固 SSH（存在公钥时禁用 root 与密码登录）" "1b) Harden SSH (disable root & password auth when key exists)" \
+  "" "" \
+  "私钥丢失后将无法密码登录 SSH" "Locks out password SSH if private key is lost" N
+ask OPT_BASE \
+  "2) 安装基础命令行工具集（curl/git/vim/htop/tmux/jq/rg/fd/ncdu/rsync）" "2) Install basic CLI toolkit (curl/git/vim/htop/tmux/jq/rg/fd/ncdu/rsync)" \
+  "" "" "" "" Y
+ask OPT_MIRROR \
+  "3) 切换 APT 软件镜像源（${LIN_MIRROR:-官方源}）" "3) Switch APT mirror (${LIN_MIRROR:-official})" \
+  "" "" "" "" "$DEF_MIRROR"
+
+echo
+printf '%s\n' "$(T "执行计划：免密Sudo=$OPT_SUDO SSH公钥=$OPT_SSH_KEYS 禁密码SSH=$OPT_SSH_KEYONLY 基础工具=$OPT_BASE 换源=$OPT_MIRROR 内核调优=$OPT_SYSCTL 禁休眠=$OPT_NOSLEEP" "Plan: Sudo=$OPT_SUDO SshKeys=$OPT_SSH_KEYS KeyOnly=$OPT_SSH_KEYONLY Base=$OPT_BASE Mirror=$OPT_MIRROR Sysctl=$OPT_SYSCTL NoSleep=$OPT_NOSLEEP")"
+printf '%s\n' "$(T "          日志限容=$OPT_JOURNAL 精简服务=$OPT_BLOAT 闪存优化=$OPT_FLASH 只读根=$OPT_OVERLAY 桥接=$OPT_BRIDGE 桌面=$OPT_DESKTOP 自动登录=$OPT_AUTOLOGIN 中文环境=$OPT_GUI_ZH 双拼=$OPT_SHUANGPIN 浏览器=$OPT_BROWSER VM工具=$OPT_VMTOOLS 禁自动更新=$OPT_NO_UU 防火墙=$OPT_UFW 容器=$OPT_CONTAINER 全量升级=$OPT_UPGRADE" "      Journal=$OPT_JOURNAL Bloat=$OPT_BLOAT Flash=$OPT_FLASH Overlay=$OPT_OVERLAY Bridge=$OPT_BRIDGE Desktop=$OPT_DESKTOP AutoLogin=$OPT_AUTOLOGIN GuiZh=$OPT_GUI_ZH Shuangpin=$OPT_SHUANGPIN Browser=$OPT_BROWSER VMTools=$OPT_VMTOOLS NoUU=$OPT_NO_UU UFW=$OPT_UFW Container=$OPT_CONTAINER Upgrade=$OPT_UPGRADE")"
+
 export DEBIAN_FRONTEND=noninteractive
 
 USER_HOME=""
@@ -239,4 +260,64 @@ apt_install() {
   apt_update_once
   apt-get install -y -qq --no-install-recommends -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" "$@" >/dev/null
 }
+
+# [1/12] Passwordless sudo + SSH keys + optional SSH hardening drop-in
+echo
+printf '%s\n' "$(T "[1/12] 免密 Sudo ($OPT_SUDO) + SSH 公钥 ($OPT_SSH_KEYS) + 禁密码 SSH ($OPT_SSH_KEYONLY)" "[1/12] Sudo ($OPT_SUDO) + SshKeys ($OPT_SSH_KEYS) + KeyOnly ($OPT_SSH_KEYONLY)")"
+if [[ "$OPT_SUDO" == "Y" && -n "$USER_HOME" ]]; then
+  echo "$LIN_USER ALL=(ALL) NOPASSWD:ALL" > /etc/sudoers.d/90-oponlin
+  chmod 0440 /etc/sudoers.d/90-oponlin
+fi
+if [[ "$OPT_SSH_KEYS" == "Y" && -n "$USER_HOME" && -f "$SD/authorized_keys" ]]; then
+  mkdir -p "$USER_HOME/.ssh"
+  cp "$SD/authorized_keys" "$USER_AUTH_KEYS"
+  chmod 700 "$USER_HOME/.ssh"
+  chmod 600 "$USER_AUTH_KEYS"
+  chown -R "$LIN_USER:$LIN_USER" "$USER_HOME/.ssh"
+fi
+
+# [2/12] APT mirror (optional, idempotent with backups outside /etc/apt)
+printf '%s\n' "$(T "[2/12] 切换 APT 镜像源 ($OPT_MIRROR)" "[2/12] APT mirror ($OPT_MIRROR)")"
+if [[ "$OPT_MIRROR" == "Y" && -n "$LIN_MIRROR" ]]; then
+  MIRROR_BASE="${LIN_MIRROR%/}"
+  if [[ "$OS_ID" == "debian" ]]; then
+    for f in /etc/apt/sources.list /etc/apt/sources.list.d/debian.sources /etc/apt/mirrors/debian.list /etc/apt/mirrors/debian-security.list; do
+      if [[ -f "$f" ]]; then
+        backup_once "$f"
+        sed -i -E "s#https?://(deb|security)\.debian\.org#${MIRROR_BASE}#g" "$f"
+      fi
+    done
+  elif [[ "$OS_ID" == "ubuntu" ]]; then
+    for f in /etc/apt/sources.list /etc/apt/sources.list.d/ubuntu.sources; do
+      if [[ -f "$f" ]]; then
+        backup_once "$f"
+        sed -i -E "s#https?://([a-z0-9-]+\.)?(archive|security|ports)\.ubuntu\.com#${MIRROR_BASE}#g" "$f"
+      fi
+    done
+  fi
+fi
+
+# [3/12] Timezone (always applied from config) + base CLI tools + SSH drop-in
+if command -v timedatectl >/dev/null 2>&1 && [[ -f "/usr/share/zoneinfo/$LIN_TZ" ]]; then
+  timedatectl set-timezone "$LIN_TZ" >/dev/null 2>&1 || true
+fi
+printf '%s\n' "$(T "[3/12] 时区与基础 CLI 工具 ($OPT_BASE)" "[3/12] Base CLI toolkit ($OPT_BASE)")"
+if [[ "$OPT_BASE" == "Y" ]]; then
+  apt_install ca-certificates curl wget git vim htop tmux jq ripgrep fd-find ncdu iproute2 dnsutils net-tools gnupg unzip rsync openssh-server
+  systemctl enable --now ssh >/dev/null 2>&1 || systemctl enable --now sshd >/dev/null 2>&1 || true
+fi
+
+if [[ "$OPT_SSH_KEYONLY" == "Y" && -d /etc/ssh ]]; then
+  mkdir -p /etc/ssh/sshd_config.d
+  if [[ -n "$USER_AUTH_KEYS" && -s "$USER_AUTH_KEYS" ]]; then
+    cat << 'EOF' > /etc/ssh/sshd_config.d/90-oponlin.conf
+PermitRootLogin no
+PubkeyAuthentication yes
+PasswordAuthentication no
+EOF
+    systemctl reload ssh >/dev/null 2>&1 || systemctl reload sshd >/dev/null 2>&1 || true
+  else
+    printf '  [WARN] %s\n' "$(T "未找到有效的 ${USER_AUTH_KEYS}，已跳过禁用 SSH 密码登录。" "Skipped PasswordAuthentication=no because $USER_AUTH_KEYS is missing or empty.")"
+  fi
+fi
 
