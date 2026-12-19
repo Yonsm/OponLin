@@ -239,6 +239,18 @@ ask OPT_BASE \
 ask OPT_MIRROR \
   "3) 切换 APT 软件镜像源（${LIN_MIRROR:-官方源}）" "3) Switch APT mirror (${LIN_MIRROR:-official})" \
   "" "" "" "" "$DEF_MIRROR"
+ask OPT_SYSCTL \
+  "4) 内核参数调优（BBR + fq、inotify 监视数、swappiness=10）" "4) Sysctl tuning (BBR + fq, inotify watches, swappiness=10)" \
+  "" "" "" "" Y
+ask OPT_NOSLEEP \
+  "4b) 禁用系统休眠/挂起与控制台息屏（consoleblank=0）" "4b) Disable sleep/suspend & console blanking (consoleblank=0)" \
+  "" "" "" "" "$DEF_NOSLEEP"
+ask OPT_JOURNAL \
+  "5) 限制 systemd-journald 日志容量（64MB；内存模式 32MB）" "5) Cap systemd-journald size (64MB; 32MB in volatile mode)" \
+  "" "" "" "" Y
+ask OPT_BLOAT \
+  "6) 禁用无用后台服务（bluetooth/cups/avahi/ModemManager）" "6) Disable unused services (bluetooth/cups/avahi/ModemManager)" \
+  "" "" "" "" Y
 
 echo
 printf '%s\n' "$(T "执行计划：免密Sudo=$OPT_SUDO SSH公钥=$OPT_SSH_KEYS 禁密码SSH=$OPT_SSH_KEYONLY 基础工具=$OPT_BASE 换源=$OPT_MIRROR 内核调优=$OPT_SYSCTL 禁休眠=$OPT_NOSLEEP" "Plan: Sudo=$OPT_SUDO SshKeys=$OPT_SSH_KEYS KeyOnly=$OPT_SSH_KEYONLY Base=$OPT_BASE Mirror=$OPT_MIRROR Sysctl=$OPT_SYSCTL NoSleep=$OPT_NOSLEEP")"
@@ -319,5 +331,56 @@ EOF
   else
     printf '  [WARN] %s\n' "$(T "未找到有效的 ${USER_AUTH_KEYS}，已跳过禁用 SSH 密码登录。" "Skipped PasswordAuthentication=no because $USER_AUTH_KEYS is missing or empty.")"
   fi
+fi
+
+# [4/12] Sysctl tuning + no-sleep / no-console-blank
+printf '%s\n' "$(T "[4/12] 内核网络调优 ($OPT_SYSCTL) + 禁用休眠 ($OPT_NOSLEEP)" "[4/12] Sysctl ($OPT_SYSCTL) + NoSleep ($OPT_NOSLEEP)")"
+if [[ "$OPT_SYSCTL" == "Y" ]]; then
+  cat << 'EOF' > /etc/sysctl.d/90-oponlin.conf
+net.core.default_qdisc = fq
+net.ipv4.tcp_congestion_control = bbr
+fs.inotify.max_user_watches = 524288
+vm.swappiness = 10
+EOF
+  sysctl --system >/dev/null 2>&1 || true
+fi
+
+if [[ "$OPT_NOSLEEP" == "Y" ]]; then
+  systemctl mask sleep.target suspend.target hibernate.target hybrid-sleep.target >/dev/null 2>&1 || true
+  if [[ -f /etc/default/grub ]] && ! grep -q 'consoleblank=0' /etc/default/grub; then
+    backup_once /etc/default/grub
+    sed -i -E 's/^(GRUB_CMDLINE_LINUX_DEFAULT="[^"]*)"/\1 consoleblank=0"/' /etc/default/grub
+    command -v update-grub >/dev/null 2>&1 && update-grub >/dev/null 2>&1 || true
+  fi
+fi
+
+# [5/12] Journald cap
+printf '%s\n' "$(T "[5/12] 限制 journald 日志容量 ($OPT_JOURNAL / 纯内存=$OPT_FLASH)" "[5/12] Journald limits ($OPT_JOURNAL / volatile=$OPT_FLASH)")"
+if [[ "$OPT_FLASH" == "Y" ]]; then
+  mkdir -p /etc/systemd/journald.conf.d
+  cat << 'EOF' > /etc/systemd/journald.conf.d/90-oponlin.conf
+[Journal]
+Storage=volatile
+RuntimeMaxUse=32M
+EOF
+  systemctl restart systemd-journald >/dev/null 2>&1 || true
+elif [[ "$OPT_JOURNAL" == "Y" ]]; then
+  mkdir -p /etc/systemd/journald.conf.d
+  cat << 'EOF' > /etc/systemd/journald.conf.d/90-oponlin.conf
+[Journal]
+SystemMaxUse=64M
+RuntimeMaxUse=32M
+EOF
+  systemctl restart systemd-journald >/dev/null 2>&1 || true
+fi
+
+# [6/12] Disable unused services
+printf '%s\n' "$(T "[6/12] 禁用无用后台服务 ($OPT_BLOAT)" "[6/12] Disable unused services ($OPT_BLOAT)")"
+if [[ "$OPT_BLOAT" == "Y" ]]; then
+  for svc in bluetooth cups cups-browsed avahi-daemon ModemManager; do
+    if systemctl list-unit-files "${svc}.service" >/dev/null 2>&1; then
+      systemctl disable --now "${svc}.service" >/dev/null 2>&1 || true
+    fi
+  done
 fi
 
