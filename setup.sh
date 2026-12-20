@@ -328,6 +328,19 @@ if [[ "$OPT_DESKTOP" != "none" ]]; then
   ask OPT_AUTOLOGIN \
     "8a) 桌面自动登录为 ${LIN_USER}（KDE 用 X11 会话 + 禁用锁屏/息屏）" "8a) Auto-login GUI as $LIN_USER (X11 on KDE + disable lock/blanking)" \
     "" "" "" "" Y
+  ask OPT_GUI_ZH \
+    "8b) 中文界面/字体与 Fcitx5 拼音输入法（zh_CN.UTF-8 + noto-cjk + fcitx5）" "8b) Chinese locale/fonts + Fcitx5 Pinyin IME" \
+    "" "" "" "" Y
+  if [[ "$OPT_GUI_ZH" == "Y" ]]; then
+    ask OPT_SHUANGPIN \
+      "8b2) 默认启用 Fcitx5 微软双拼输入法（替代全拼）" "8b2) Default to Fcitx5 Microsoft Shuangpin instead of full Pinyin" \
+      "" "" "" "" N
+  else
+    OPT_SHUANGPIN="N"
+  fi
+  ask OPT_BROWSER \
+    "8c) 安装 Chromium 浏览器" "8c) Install Chromium browser" \
+    "" "" "" "" Y
 else
   OPT_AUTOLOGIN="N"
   OPT_GUI_ZH="N"
@@ -700,6 +713,73 @@ EOF
         fi
       fi
       chown -R "$LIN_USER:$LIN_USER" "$USER_HOME/.config"
+    fi
+  fi
+  if [[ "$OPT_GUI_ZH" == "Y" ]]; then
+    printf '  %s\n' "$(T "正在安装中文语言包、字体与 Fcitx5 输入法..." "Installing Chinese locale, CJK fonts, and Fcitx5 IME...")"
+    apt_install locales fonts-noto-cjk fonts-noto-color-emoji fcitx5 fcitx5-chinese-addons \
+      fcitx5-frontend-gtk3 fcitx5-frontend-gtk4 im-config
+    apt_install fcitx5-frontend-qt6 || true
+    [[ "$OPT_DESKTOP" == "kde" ]] && apt_install kde-config-fcitx5 || true
+    if [[ -f /etc/locale.gen ]]; then
+      sed -i -E 's/^# *(zh_CN\.UTF-8 UTF-8)/\1/' /etc/locale.gen
+      grep -q '^zh_CN\.UTF-8 UTF-8' /etc/locale.gen || echo 'zh_CN.UTF-8 UTF-8' >> /etc/locale.gen
+      locale-gen >/dev/null 2>&1 || true
+    else
+      locale-gen zh_CN.UTF-8 >/dev/null 2>&1 || true
+    fi
+    command -v localectl >/dev/null 2>&1 && localectl set-locale LANG=zh_CN.UTF-8 >/dev/null 2>&1 || true
+    command -v update-locale >/dev/null 2>&1 && update-locale LANG=zh_CN.UTF-8 LANGUAGE=zh_CN:en_US >/dev/null 2>&1 || true
+    if [[ -n "$USER_HOME" ]]; then
+      mkdir -p "$USER_HOME/.config/fcitx5"
+      cat << 'EOF' > "$USER_HOME/.config/plasma-localerc"
+[Formats]
+LANG=zh_CN.UTF-8
+
+[Translations]
+LANGUAGE=zh_CN:en_US
+EOF
+      if [[ ! -f "$USER_HOME/.config/fcitx5/profile" ]]; then
+        IME_ZH="pinyin"
+        [[ "$OPT_SHUANGPIN" == "Y" ]] && IME_ZH="shuangpin"
+        cat << EOF > "$USER_HOME/.config/fcitx5/profile"
+[Groups/0]
+Name=Default
+Default Layout=us
+DefaultIM=$IME_ZH
+
+[Groups/0/Items/0]
+Name=keyboard-us
+Layout=
+
+[Groups/0/Items/1]
+Name=$IME_ZH
+Layout=
+
+[GroupOrder]
+0=Default
+EOF
+      fi
+      if [[ "$OPT_SHUANGPIN" == "Y" && ! -f "$USER_HOME/.config/fcitx5/conf/pinyin.conf" ]]; then
+        mkdir -p "$USER_HOME/.config/fcitx5/conf"
+        printf 'ShuangpinProfile=MS\n' > "$USER_HOME/.config/fcitx5/conf/pinyin.conf"
+      fi
+      chown -R "$LIN_USER:$LIN_USER" "$USER_HOME/.config"
+      if command -v im-config >/dev/null 2>&1; then
+        runuser -u "$LIN_USER" -- im-config -n fcitx5 </dev/null >/dev/null 2>&1 || true
+      fi
+    fi
+  fi
+  if [[ "$OPT_BROWSER" == "Y" ]]; then
+    printf '  %s\n' "$(T "正在安装浏览器（Chromium）..." "Installing browser (Chromium)...")"
+    if apt_install chromium; then
+      [[ "$OPT_GUI_ZH" == "Y" ]] && apt_install chromium-l10n || true
+      if [[ "$OPT_AUTOLOGIN" == "Y" ]]; then
+        mkdir -p /etc/chromium.d
+        echo 'export CHROMIUM_FLAGS="$CHROMIUM_FLAGS --password-store=basic"' > /etc/chromium.d/90-oponlin
+      fi
+    else
+      apt_install firefox-esr || true
     fi
   fi
 fi
