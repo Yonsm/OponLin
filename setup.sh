@@ -128,6 +128,34 @@ ROOT_GB=$(df -BG --output=size / 2>/dev/null | awk 'NR==2{gsub(/[^0-9]/,""); pri
 IS_SMALL_DISK=0
 (( IS_VM == 0 && ROOT_GB > 0 && ROOT_GB <= 32 )) && IS_SMALL_DISK=1
 
+# Detect overlayroot state: none / off / pending / disabling / on
+OVERLAY_ACTIVE=0
+[[ "$(findmnt -no FSTYPE / 2>/dev/null || true)" == "overlay" ]] && OVERLAY_ACTIVE=1
+OVERLAY_PKG=0
+dpkg -s overlayroot >/dev/null 2>&1 && OVERLAY_PKG=1
+OVERLAY_CFG_FILE="/etc/overlayroot.local.conf"
+(( OVERLAY_ACTIVE == 1 )) && [[ -d /media/root-ro/etc ]] && OVERLAY_CFG_FILE="/media/root-ro/etc/overlayroot.local.conf"
+OVERLAY_CFG=""
+[[ -f "$OVERLAY_CFG_FILE" ]] && OVERLAY_CFG="$(awk -F= '/^[[:space:]]*overlayroot[[:space:]]*=/{v=$2} END{gsub(/["'"'"'[:space:]]/,"",v); print v}' "$OVERLAY_CFG_FILE" 2>/dev/null || true)"
+OVERLAY_ENABLED_CFG=0
+[[ -n "$OVERLAY_CFG" && "$OVERLAY_CFG" != "disabled" && "$OVERLAY_CFG" != "device:dev=" ]] && OVERLAY_ENABLED_CFG=1
+OVERLAY_STATE="none"
+if (( OVERLAY_ACTIVE == 1 )); then
+  if [[ -f "$OVERLAY_CFG_FILE" && "$OVERLAY_ENABLED_CFG" == "0" ]]; then
+    OVERLAY_STATE="disabling"
+  else
+    OVERLAY_STATE="on"
+  fi
+elif (( OVERLAY_PKG == 1 )); then
+  (( OVERLAY_ENABLED_CFG == 1 )) && OVERLAY_STATE="pending" || OVERLAY_STATE="off"
+fi
+
+# Detect wired physical NICs
+PHYS_NIC_COUNT=0
+for nic in /sys/class/net/*; do
+  [[ -e "$nic/device" && ! -d "$nic/wireless" ]] && PHYS_NIC_COUNT=$((PHYS_NIC_COUNT + 1))
+done
+
 BACKUP_DIR="/var/backups/oponlin"
 backup_once() {
   local src="$1"
@@ -204,6 +232,31 @@ ask_choice() {
   fi
 }
 
+case "$OVERLAY_STATE" in
+  none)      OVERLAY_LABEL="$(T "未安装" "not installed")" ;;
+  off)       OVERLAY_LABEL="$(T "已安装未启用" "installed, disabled")" ;;
+  pending)   OVERLAY_LABEL="$(T "已安装待重启启用" "installed, pending reboot")" ;;
+  disabling) OVERLAY_LABEL="$(T "已关闭，待重启生效" "disabled, pending reboot")" ;;
+  on)        OVERLAY_LABEL="$(T "已启用（只读保护中）" "active (read-only)")" ;;
+esac
+printf '%s\n' "$(T "主机: $HOST_NOW (环境: vm=$VM_KIND, 系统: $OS_ID $OS_VER $OS_CODENAME, 架构: $(uname -m), 根盘: ${ROOT_GB}G, 网卡: $PHYS_NIC_COUNT, 只读根: $OVERLAY_LABEL)" "Machine: $HOST_NOW (Env: vm=$VM_KIND, OS: $OS_ID $OS_VER $OS_CODENAME, Arch: $(uname -m), Root: ${ROOT_GB}G, NICs: $PHYS_NIC_COUNT, overlayroot: $OVERLAY_LABEL)")"
+if [[ "$OVERLAY_STATE" == "on" ]]; then
+  printf '[WARN] %s\n' "$(T "根分区正处于 overlayroot 只读保护中，本轮修改重启后会丢失。" "Root filesystem is under overlayroot read-only protection; changes will be lost on reboot.")"
+  printf '       %s\n' "$(T "维护步骤: 1) 直接切入底层根: sudo overlayroot-chroot  或  2) 写入 overlayroot=\"\" 到 /etc/overlayroot.local.conf 并重启 -> 重跑 setup.sh -> 恢复时删掉该行或设为 tmpfs:swap=1,recurse=0 并重启" "Steps: 1) Enter writable root via: sudo overlayroot-chroot  or  2) Set overlayroot=\"\" in /etc/overlayroot.local.conf & reboot -> re-run setup.sh -> restore tmpfs:swap=1,recurse=0 & reboot")"
+  if [[ "$SKIP_ASK" == "0" && -t 0 ]]; then
+    read -r -p "$(T "是否现在写入禁用配置并退出（需重启后生效）？[y/N]: " "Disable overlayroot in /etc/overlayroot.local.conf and exit (reboot required)? [y/N]: ")" _ov_dis || true
+    if [[ "${_ov_dis:-}" =~ ^[Yy] ]]; then
+      if command -v overlayroot-chroot >/dev/null 2>&1 && overlayroot-chroot sh -c 'printf "overlayroot=\"\"\n" > /etc/overlayroot.local.conf'; then
+        printf '%s\n' "$(T "已写入底层根禁用配置，请重启后再运行 setup.sh。" "overlayroot disabled on underlying root. Please reboot, then re-run setup.sh.")"
+        exit 0
+      else
+        printf '[WARN] %s\n' "$(T "通过 overlayroot-chroot 写入失败，请手动执行 sudo overlayroot-chroot 后修改 /etc/overlayroot.local.conf。" "Failed to write via overlayroot-chroot; run sudo overlayroot-chroot and edit /etc/overlayroot.local.conf manually.")" >&2
+      fi
+    fi
+  fi
+elif [[ "$OVERLAY_STATE" == "disabling" ]]; then
+  printf '[WARN] %s\n' "$(T "overlayroot 已配置关闭，但重启前根分区仍为只读，请先重启后再运行 setup.sh。" "overlayroot is disabled in config, but still active until reboot. Reboot first, then re-run setup.sh.")"
+fi
 [[ "$SKIP_ASK" == "0" ]] && printf '%s\n' "$(T "回车采纳默认，输入 y/n 选择，输入 a 采纳剩余全部默认。" "Press Enter for default, y/n to choose, or a to accept all remaining defaults.")"
 
 DEF_MIRROR="N"
@@ -251,6 +304,22 @@ ask OPT_JOURNAL \
 ask OPT_BLOAT \
   "6) 禁用无用后台服务（bluetooth/cups/avahi/ModemManager）" "6) Disable unused services (bluetooth/cups/avahi/ModemManager)" \
   "" "" "" "" Y
+ask OPT_FLASH \
+  "7) 纯内存日志 + 关闭已有 swap（重启不保留日志）" "7) Volatile in-memory journald + disable any existing swap" \
+  "" "" \
+  "重启后不保留系统日志" "System logs are cleared on reboot" "$DEF_FLASH"
+ask OPT_OVERLAY \
+  "7b) 启用 overlayroot 内存只读根（tmpfs 叠加层，类似 Windows UWF）" "7b) Enable overlayroot read-only root (tmpfs overlay, like Windows UWF)" \
+  "" "" \
+  "关闭保护前对根分区的所有修改重启后会丢失" "All root changes are lost on reboot until disabled" N
+if (( PHYS_NIC_COUNT >= 2 )) || [[ -n "${OPT_BRIDGE:-}" ]]; then
+  ask OPT_BRIDGE \
+    "7c) 将全部有线网口桥接为 br0（已检测到 ${PHYS_NIC_COUNT} 个有线口，systemd-networkd）" "7c) Bridge all wired NICs into br0 (${PHYS_NIC_COUNT} detected via systemd-networkd)" \
+    "" "" \
+    "重启后生效，并接管 /etc/network/interfaces 有线配置" "Takes effect after reboot; replaces wired interfaces config" "$DEF_BRIDGE"
+else
+  OPT_BRIDGE="N"
+fi
 
 echo
 printf '%s\n' "$(T "执行计划：免密Sudo=$OPT_SUDO SSH公钥=$OPT_SSH_KEYS 禁密码SSH=$OPT_SSH_KEYONLY 基础工具=$OPT_BASE 换源=$OPT_MIRROR 内核调优=$OPT_SYSCTL 禁休眠=$OPT_NOSLEEP" "Plan: Sudo=$OPT_SUDO SshKeys=$OPT_SSH_KEYS KeyOnly=$OPT_SSH_KEYONLY Base=$OPT_BASE Mirror=$OPT_MIRROR Sysctl=$OPT_SYSCTL NoSleep=$OPT_NOSLEEP")"
@@ -382,5 +451,76 @@ if [[ "$OPT_BLOAT" == "Y" ]]; then
       systemctl disable --now "${svc}.service" >/dev/null 2>&1 || true
     fi
   done
+fi
+
+# [7/12] Flash / small-disk optimization + optional overlayroot + optional br0 bridge
+printf '%s\n' "$(T "[7/12] 闪存优化 ($OPT_FLASH) + 只读根 ($OPT_OVERLAY) + 网口桥接 ($OPT_BRIDGE)" "[7/12] Flash ($OPT_FLASH) + OverlayRoot ($OPT_OVERLAY) + Bridge ($OPT_BRIDGE)")"
+if [[ "$OPT_FLASH" == "Y" ]]; then
+  swapoff -a >/dev/null 2>&1 || true
+  if [[ -f /etc/fstab ]]; then
+    backup_once /etc/fstab
+    sed -i -E 's|^([^#].*[[:space:]]+swap[[:space:]].*)|# \1|' /etc/fstab
+  fi
+  (( IS_VM == 0 )) && printf '  %s\n' "$(T "提示：若使用 SD 卡 / 傲腾 / eMMC，可在 /etc/fstab 根分区挂载选项中追加 noatime 减少写入。" "Tip: add 'noatime' to root mount options in /etc/fstab if using SD/Optane/eMMC.")"
+fi
+
+if [[ "$OPT_OVERLAY" == "Y" ]]; then
+  if (( OVERLAY_ACTIVE == 1 )); then
+    if [[ "$OVERLAY_STATE" == "disabling" ]] && command -v overlayroot-chroot >/dev/null 2>&1; then
+      overlayroot-chroot sh -c 'echo '''overlayroot="tmpfs:swap=1,recurse=0"''' > /etc/overlayroot.local.conf' && printf '  %s\n' "$(T "已在底层根重新启用 overlayroot。" "overlayroot re-enabled on underlying root.")"
+    else
+      printf '  %s\n' "$(T "overlayroot 已处于保护中。" "overlayroot is already active.")"
+    fi
+  else
+    apt_update_once
+    if apt-get install -y -qq overlayroot >/dev/null 2>&1; then
+      backup_once /etc/overlayroot.conf
+      echo 'overlayroot="tmpfs:swap=1,recurse=0"' > /etc/overlayroot.local.conf
+      printf '  %s\n' "$(T "overlayroot 已配置完成（重启后生效）。" "overlayroot configured (takes effect after reboot).")"
+    else
+      printf '  [WARN] %s\n' "$(T "当前 APT 源中未找到 overlayroot 包，已跳过。" "overlayroot package unavailable in current APT repos; skipped.")"
+    fi
+  fi
+fi
+
+if [[ "$OPT_BRIDGE" == "Y" ]]; then
+  printf '  %s\n' "$(T "正在通过 systemd-networkd 配置多网口二层桥接 br0（重启后生效）..." "Configuring multi-NIC L2 bridge br0 via systemd-networkd (effective after reboot)...")"
+  apt_install systemd-resolved
+  mkdir -p /etc/systemd/network
+  cat << 'EOF' > /etc/systemd/network/10-br0.netdev
+[NetDev]
+Name=br0
+Kind=bridge
+
+[Bridge]
+STP=yes
+EOF
+  cat << 'EOF' > /etc/systemd/network/20-br0-ports.network
+[Match]
+Type=ether
+Name=!br* !docker* !veth* !virbr* !tailscale* !wg* !lo
+
+[Network]
+Bridge=br0
+EOF
+  cat << 'EOF' > /etc/systemd/network/30-br0.network
+[Match]
+Name=br0
+
+[Network]
+DHCP=yes
+EOF
+  if [[ -f /etc/network/interfaces ]]; then
+    backup_once /etc/network/interfaces
+    cat << 'EOF' > /etc/network/interfaces
+# Managed by OponLin (systemd-networkd br0 bridge; original backed up in /var/backups/oponlin)
+source /etc/network/interfaces.d/*
+auto lo
+iface lo inet loopback
+EOF
+  fi
+  systemctl enable systemd-networkd >/dev/null 2>&1 || true
+  systemctl enable systemd-resolved >/dev/null 2>&1 || true
+  systemctl disable networking >/dev/null 2>&1 || true
 fi
 
