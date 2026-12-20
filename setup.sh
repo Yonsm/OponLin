@@ -320,6 +320,20 @@ if (( PHYS_NIC_COUNT >= 2 )) || [[ -n "${OPT_BRIDGE:-}" ]]; then
 else
   OPT_BRIDGE="N"
 fi
+ask_choice OPT_DESKTOP \
+  "8) 可选桌面环境（none / kde / gnome / xfce / lxqt / cinnamon / mate / budgie）" "8) Desktop Environment (none / kde / gnome / xfce / lxqt / cinnamon / mate / budgie)" \
+  "KDE（默认,~2.5GB,150%缩放）；GNOME（~2.0GB）；XFCE/LXQt（~1.0-1.2GB）；Cinnamon/MATE/Budgie（~1.5-1.8GB）" "KDE (default,~2.5GB,150% HiDPI); GNOME (~2.0GB); XFCE/LXQt (~1.0-1.2GB); Cinnamon/MATE/Budgie (~1.5-1.8GB)" \
+  "" "" "none,kde,gnome,xfce,lxqt,cinnamon,mate,budgie" "$DEF_DESKTOP"
+if [[ "$OPT_DESKTOP" != "none" ]]; then
+  ask OPT_AUTOLOGIN \
+    "8a) 桌面自动登录为 ${LIN_USER}（KDE 用 X11 会话 + 禁用锁屏/息屏）" "8a) Auto-login GUI as $LIN_USER (X11 on KDE + disable lock/blanking)" \
+    "" "" "" "" Y
+else
+  OPT_AUTOLOGIN="N"
+  OPT_GUI_ZH="N"
+  OPT_SHUANGPIN="N"
+  OPT_BROWSER="N"
+fi
 
 echo
 printf '%s\n' "$(T "执行计划：免密Sudo=$OPT_SUDO SSH公钥=$OPT_SSH_KEYS 禁密码SSH=$OPT_SSH_KEYONLY 基础工具=$OPT_BASE 换源=$OPT_MIRROR 内核调优=$OPT_SYSCTL 禁休眠=$OPT_NOSLEEP" "Plan: Sudo=$OPT_SUDO SshKeys=$OPT_SSH_KEYS KeyOnly=$OPT_SSH_KEYONLY Base=$OPT_BASE Mirror=$OPT_MIRROR Sysctl=$OPT_SYSCTL NoSleep=$OPT_NOSLEEP")"
@@ -522,5 +536,171 @@ EOF
   systemctl enable systemd-networkd >/dev/null 2>&1 || true
   systemctl enable systemd-resolved >/dev/null 2>&1 || true
   systemctl disable networking >/dev/null 2>&1 || true
+fi
+
+# [8/12] Optional Desktop Environment + VM Tools (Thufur Tools / open-vm-tools)
+printf '%s\n' "$(T "[8/12] 桌面环境 ($OPT_DESKTOP / 自动登录=$OPT_AUTOLOGIN / 中文=$OPT_GUI_ZH / 双拼=$OPT_SHUANGPIN / 浏览器=$OPT_BROWSER) + VM 工具 ($OPT_VMTOOLS)" "[8/12] Desktop ($OPT_DESKTOP / AutoLogin=$OPT_AUTOLOGIN / GuiZh=$OPT_GUI_ZH / Shuangpin=$OPT_SHUANGPIN / Browser=$OPT_BROWSER) + VMTools ($OPT_VMTOOLS)")"
+if [[ "$OPT_DESKTOP" != "none" ]]; then
+  [[ "$OPT_AUTOLOGIN" == "Y" && -z "$USER_HOME" ]] && printf '  [WARN] %s\n' "$(T "本地未找到用户 '$LIN_USER'，已跳过桌面自动登录。" "Local user '$LIN_USER' not found; skipping GUI auto-login.")"
+  printf '  %s\n' "$(T "正在安装 ${OPT_DESKTOP} 桌面组件..." "Installing ${OPT_DESKTOP} desktop packages...")"
+  if [[ "$OPT_DESKTOP" == "xfce" || "$OPT_DESKTOP" == "cinnamon" || "$OPT_DESKTOP" == "mate" || "$OPT_DESKTOP" == "budgie" ]]; then
+    case "$OPT_DESKTOP" in
+      xfce)     apt_install xorg lightdm xfce4 xfce4-terminal mousepad thunar-archive-plugin dbus-x11 ;;
+      cinnamon) apt_install xorg lightdm cinnamon-core gnome-terminal dbus-x11 ;;
+      mate)     apt_install xorg lightdm mate-desktop-environment-core mate-terminal dbus-x11 ;;
+      budgie)   apt_install xorg lightdm budgie-desktop gnome-terminal dbus-x11 ;;
+    esac
+    systemctl set-default graphical.target >/dev/null 2>&1 || true
+    if [[ "$OPT_AUTOLOGIN" == "Y" && -n "$USER_HOME" ]]; then
+      mkdir -p /etc/lightdm/lightdm.conf.d
+      cat << EOF > /etc/lightdm/lightdm.conf.d/90-oponlin.conf
+[Seat:*]
+autologin-user=$LIN_USER
+autologin-user-timeout=0
+EOF
+    fi
+  elif [[ "$OPT_DESKTOP" == "lxqt" ]]; then
+    apt_install xorg sddm lxqt-core qterminal dbus-x11
+    systemctl set-default graphical.target >/dev/null 2>&1 || true
+    if [[ "$OPT_AUTOLOGIN" == "Y" && -n "$USER_HOME" ]]; then
+      mkdir -p /etc/sddm.conf.d
+      cat << EOF > /etc/sddm.conf.d/90-oponlin.conf
+[Autologin]
+User=$LIN_USER
+Session=lxqt
+EOF
+    fi
+  elif [[ "$OPT_DESKTOP" == "gnome" ]]; then
+    apt_install gnome-core gdm3 dbus-x11
+    systemctl set-default graphical.target >/dev/null 2>&1 || true
+    if [[ "$OPT_AUTOLOGIN" == "Y" && -n "$USER_HOME" && -f /etc/gdm3/daemon.conf ]]; then
+      backup_once /etc/gdm3/daemon.conf
+      python3 - /etc/gdm3/daemon.conf "$LIN_USER" << 'PY'
+import re, sys
+p, user = sys.argv[1], sys.argv[2]
+s = open(p, 'r', encoding='utf-8').read()
+block = f"[daemon]\nAutomaticLoginEnable=true\nAutomaticLogin={user}\n"
+if re.search(r'(?m)^\[daemon\]', s):
+    s = re.sub(r'(?m)^#?\s*AutomaticLoginEnable\s*=.*\n?', '', s)
+    s = re.sub(r'(?m)^#?\s*AutomaticLogin\s*=.*\n?', '', s)
+    s = re.sub(r'(?m)^\[daemon\]\s*\n', block, s, count=1)
+else:
+    s = block + "\n" + s
+open(p, 'w', encoding='utf-8').write(s)
+PY
+    fi
+    if [[ "$OPT_NOSLEEP" == "Y" ]]; then
+      mkdir -p /etc/dconf/profile /etc/dconf/db/local.d
+      cat << 'EOF' > /etc/dconf/profile/user
+user-db:user
+system-db:local
+EOF
+      cat << 'EOF' > /etc/dconf/db/local.d/90-oponlin
+[org/gnome/desktop/session]
+idle-delay=uint32 0
+
+[org/gnome/desktop/screensaver]
+lock-enabled=false
+
+[org/gnome/settings-daemon/plugins/power]
+sleep-inactive-ac-type='nothing'
+EOF
+      command -v dconf >/dev/null 2>&1 && dconf update >/dev/null 2>&1 || true
+    fi
+  elif [[ "$OPT_DESKTOP" == "kde" ]]; then
+    apt_install xorg sddm kde-plasma-desktop kwin-x11 systemsettings kscreen dolphin konsole kate plasma-nm
+    systemctl set-default graphical.target >/dev/null 2>&1 || true
+    if [[ "$OPT_AUTOLOGIN" == "Y" && -n "$USER_HOME" ]]; then
+      KDE_SESSION="plasma"
+      [[ -f /usr/share/xsessions/plasmax11.desktop ]] && KDE_SESSION="plasmax11"
+      mkdir -p /etc/sddm.conf.d
+      cat << EOF > /etc/sddm.conf.d/90-oponlin.conf
+[Autologin]
+User=$LIN_USER
+Session=$KDE_SESSION
+EOF
+    fi
+    if [[ -n "$USER_HOME" ]]; then
+      mkdir -p /opt/oponlin "$USER_HOME/.config/autostart"
+      if [[ "$OPT_AUTOLOGIN" == "Y" ]]; then
+        cat << 'EOF' > "$USER_HOME/.config/kwalletrc"
+[Wallet]
+Enabled=false
+First Use=false
+EOF
+      fi
+      if [[ "$OPT_NOSLEEP" == "Y" ]]; then
+        cat << 'EOF' > "$USER_HOME/.config/kscreenlockerrc"
+[Daemon]
+Autolock=false
+LockOnResume=false
+EOF
+        cat << 'EOF' > "$USER_HOME/.config/powerdevilrc"
+[AC][Display]
+TurnOffDisplayWhenIdle=false
+DimDisplayWhenIdle=false
+
+[AC][SuspendAndShutdown]
+AutoSuspendAction=0
+EOF
+      fi
+      cat << 'EOF' > /opt/oponlin/apply-kde-wallpaper.sh
+#!/usr/bin/env bash
+set -e
+RC="$HOME/.config/plasma-org.kde.plasma.desktop-appletsrc"
+for _ in $(seq 1 30); do
+  [[ -s "$RC" ]] && grep -q 'wallpaperplugin=' "$RC" && break
+  sleep 1
+done
+[[ -s "$RC" ]] || exit 0
+systemctl --user stop plasma-plasmashell.service >/dev/null 2>&1 || true
+sleep 1
+python3 - "$RC" << 'PY'
+import re, sys
+p = sys.argv[1]
+s = open(p, 'r', encoding='utf-8').read()
+def upsert(text, sec, kv):
+    pat = rf'(?ms)(^{re.escape(sec)}\n)(.*?)(?=\n\[|\Z)'
+    k = kv.split('=', 1)[0]
+    m = re.search(pat, text)
+    if not m:
+        return text.rstrip('\n') + f'\n\n{sec}\n{kv}\n'
+    body = re.sub(rf'(?m)^{re.escape(k)}=.*', kv, m.group(2)) if re.search(rf'(?m)^{re.escape(k)}=', m.group(2)) else m.group(2).rstrip('\n') + f'\n{kv}'
+    return text[:m.start()] + m.group(1) + body + text[m.end():]
+for m in re.finditer(r'(?m)^\[Containments\]\[(\d+)\]\n(.*?)(?=\n\[|\Z)', s, re.S):
+    if 'plugin=org.kde.plasma.folder' in m.group(2) or 'plugin=org.kde.desktopcontainment' in m.group(2):
+        cid = m.group(1)
+        s = upsert(s, f'[Containments][{cid}]', 'wallpaperplugin=org.kde.color')
+        s = upsert(s, f'[Containments][{cid}][Wallpaper][org.kde.color][General]', 'Color=58,110,165')
+m = re.search(r'(?m)^\[Containments\]\[(\d+)\]\[Applets\]\[(\d+)\]\n(?:[^\[]*?)plugin=org\.kde\.plasma\.icontasks\b', s)
+if m:
+    s = upsert(s, f'[Containments][{m.group(1)}][Applets][{m.group(2)}][Configuration][General]',
+               'launchers=applications:systemsettings.desktop,applications:org.kde.dolphin.desktop,applications:org.kde.konsole.desktop,preferred://browser')
+open(p, 'w', encoding='utf-8').write(s)
+PY
+rm -f "$HOME/.config/autostart/oponlin-wallpaper.desktop"
+systemctl --user start plasma-plasmashell.service >/dev/null 2>&1 || true
+EOF
+      chmod +x /opt/oponlin/apply-kde-wallpaper.sh
+      cat << 'EOF' > "$USER_HOME/.config/autostart/oponlin-wallpaper.desktop"
+[Desktop Entry]
+Type=Application
+Name=OponLin KDE Init
+Exec=/opt/oponlin/apply-kde-wallpaper.sh
+X-KDE-Autostart-Phase=2
+OnlyShowIn=KDE;
+EOF
+      if (( IS_VM == 1 )); then
+        if command -v kwriteconfig6 >/dev/null 2>&1; then
+          runuser -u "$LIN_USER" -- kwriteconfig6 --file kdeglobals --group KScreen --key ScaleFactor 1.5 </dev/null >/dev/null 2>&1 || true
+          runuser -u "$LIN_USER" -- kwriteconfig6 --file kcmfonts --group General --key forceFontDPI 144 </dev/null >/dev/null 2>&1 || true
+        else
+          grep -q '^\[KScreen\]' "$USER_HOME/.config/kdeglobals" 2>/dev/null || printf '\n[KScreen]\nScaleFactor=1.5\n' >> "$USER_HOME/.config/kdeglobals"
+          printf '[General]\nforceFontDPI=144\n' > "$USER_HOME/.config/kcmfonts"
+        fi
+      fi
+      chown -R "$LIN_USER:$LIN_USER" "$USER_HOME/.config"
+    fi
+  fi
 fi
 
