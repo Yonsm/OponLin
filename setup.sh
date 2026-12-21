@@ -275,7 +275,6 @@ DEF_BRIDGE="N"
 DEF_SSH_KEYS="N"
 [[ -f "$SD/authorized_keys" ]] && DEF_SSH_KEYS="Y"
 
-OPT_SUDO="N"; OPT_SSH_KEYS="N"; OPT_SSH_KEYONLY="N"; OPT_BASE="N"; OPT_MIRROR="N"; OPT_SYSCTL="N"; OPT_NOSLEEP="N"; OPT_JOURNAL="N"; OPT_BLOAT="N"; OPT_FLASH="N"; OPT_OVERLAY="N"; OPT_BRIDGE="N"; OPT_DESKTOP="none"; OPT_AUTOLOGIN="N"; OPT_GUI_ZH="N"; OPT_SHUANGPIN="N"; OPT_BROWSER="N"; OPT_VMTOOLS="N"; OPT_NO_UU="N"; OPT_UFW="N"; OPT_CONTAINER="none"; OPT_UPGRADE="N"
 ask OPT_SUDO \
   "1) 配置免密 sudo" "1) Passwordless sudo" \
   "" "" "" "" Y
@@ -363,6 +362,13 @@ ask OPT_UFW \
   "10) 启用 UFW 防火墙（仅放行 OpenSSH）" "10) Enable UFW firewall (allow OpenSSH only)" \
   "" "" \
   "未手动放行前会拦截局域网/开发服务端口" "Blocks LAN/dev ports until allowed" N
+ask_choice OPT_CONTAINER \
+  "11) 可选容器运行时（none / docker / podman）" "11) Container Runtime (none / docker / podman)" \
+  "docker（~400MB）；podman（~250MB，无守护进程）" "docker (~400MB); podman (~250MB, daemonless)" \
+  "" "" "none,docker,podman" "none"
+ask OPT_UPGRADE \
+  "12) 执行 apt full-upgrade 并清理软件包缓存" "12) Run apt full-upgrade and clean apt cache" \
+  "" "" "" "" Y
 
 echo
 printf '%s\n' "$(T "执行计划：免密Sudo=$OPT_SUDO SSH公钥=$OPT_SSH_KEYS 禁密码SSH=$OPT_SSH_KEYONLY 基础工具=$OPT_BASE 换源=$OPT_MIRROR 内核调优=$OPT_SYSCTL 禁休眠=$OPT_NOSLEEP" "Plan: Sudo=$OPT_SUDO SshKeys=$OPT_SSH_KEYS KeyOnly=$OPT_SSH_KEYONLY Base=$OPT_BASE Mirror=$OPT_MIRROR Sysctl=$OPT_SYSCTL NoSleep=$OPT_NOSLEEP")"
@@ -855,3 +861,55 @@ if [[ "$OPT_UFW" == "Y" ]]; then
   ufw --force enable >/dev/null
 fi
 
+# [11/12] Optional Container Runtime (none / docker / podman)
+printf '%s\n' "$(T "[11/12] 容器运行时 ($OPT_CONTAINER)" "[11/12] Container runtime ($OPT_CONTAINER)")"
+if [[ "$OPT_CONTAINER" == "docker" ]]; then
+  if ! command -v docker >/dev/null 2>&1; then
+    curl -fsSL https://get.docker.com | sh
+  fi
+  if [[ -n "$LIN_USER" ]] && id "$LIN_USER" >/dev/null 2>&1; then
+    usermod -aG docker "$LIN_USER" >/dev/null 2>&1 || true
+  fi
+  mkdir -p /etc/docker
+  if [[ ! -f /etc/docker/daemon.json ]]; then
+    cat << 'EOF' > /etc/docker/daemon.json
+{
+  "log-driver": "json-file",
+  "log-opts": {
+    "max-size": "10m",
+    "max-file": "3"
+  }
+}
+EOF
+    systemctl restart docker >/dev/null 2>&1 || true
+  fi
+elif [[ "$OPT_CONTAINER" == "podman" ]]; then
+  apt_install podman podman-compose
+fi
+
+# [12/12] Upgrade + safe cleanup
+printf '%s\n' "$(T "[12/12] 全量升级与缓存清理 ($OPT_UPGRADE)" "[12/12] Upgrade + cleanup ($OPT_UPGRADE)")"
+if [[ "$OPT_UPGRADE" == "Y" ]]; then
+  apt_update_once
+  apt-get full-upgrade -y -qq -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold"
+  apt-get autoremove --purge -y -qq
+fi
+apt-get clean -qq
+rm -rf /var/lib/apt/lists/* /var/log/installer
+command -v fstrim >/dev/null 2>&1 && fstrim -av >/dev/null 2>&1 || true
+[[ -d /opt/oponlin ]] && touch /opt/oponlin/.done 2>/dev/null || true
+
+echo
+if (( IS_VM == 1 )); then
+  printf '%s\n' "$(T "下一步：重启并验收桌面/网络/SSH 无误后，回到 macOS 运行 ./build.sh 收尾（清理/关机/弹出介质/创建基线快照）。" "Next: reboot and verify desktop/network/SSH, then run ./build.sh on macOS to finalize (clean/eject/snapshot).")"
+fi
+if [[ "$AUTO" == "0" && -t 0 ]]; then
+  read -r -p "$(T "已完成。是否立即重启以应用全部更改？[y/N]: " "Done. Reboot now to apply all changes? [y/N]: ")" _rb || true
+  if [[ "${_rb:-}" =~ ^[Yy] ]]; then
+    printf '%s\n' "$(T "3 秒后重启..." "Rebooting in 3 seconds...")"
+    sleep 3
+    reboot
+  fi
+else
+  printf '%s\n' "$(T "已完成，建议重启以应用全部更改。" "Done. Reboot recommended to apply all changes.")"
+fi
