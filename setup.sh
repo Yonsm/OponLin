@@ -347,6 +347,22 @@ else
   OPT_SHUANGPIN="N"
   OPT_BROWSER="N"
 fi
+VMTOOLS_ZH="open-vm-tools（开启桌面时含图形增强组件）"
+VMTOOLS_EN="open-vm-tools (+ desktop extras if GUI enabled)"
+if [[ "$VM_KIND" == "thufur" ]]; then
+  VMTOOLS_ZH="Thufur Tools（不可用时自动回退 open-vm-tools）"
+  VMTOOLS_EN="Thufur Tools (auto fallback to open-vm-tools)"
+fi
+ask OPT_VMTOOLS \
+  "8d) 安装 $VMTOOLS_ZH" "8d) Install $VMTOOLS_EN" \
+  "" "" "" "" "$DEF_VMTOOLS"
+ask OPT_NO_UU \
+  "9) 禁用 unattended-upgrades 自动更新" "9) Disable unattended-upgrades" \
+  "" "" "" "" "$DEF_NO_AUTO_UPG"
+ask OPT_UFW \
+  "10) 启用 UFW 防火墙（仅放行 OpenSSH）" "10) Enable UFW firewall (allow OpenSSH only)" \
+  "" "" \
+  "未手动放行前会拦截局域网/开发服务端口" "Blocks LAN/dev ports until allowed" N
 
 echo
 printf '%s\n' "$(T "执行计划：免密Sudo=$OPT_SUDO SSH公钥=$OPT_SSH_KEYS 禁密码SSH=$OPT_SSH_KEYONLY 基础工具=$OPT_BASE 换源=$OPT_MIRROR 内核调优=$OPT_SYSCTL 禁休眠=$OPT_NOSLEEP" "Plan: Sudo=$OPT_SUDO SshKeys=$OPT_SSH_KEYS KeyOnly=$OPT_SSH_KEYONLY Base=$OPT_BASE Mirror=$OPT_MIRROR Sysctl=$OPT_SYSCTL NoSleep=$OPT_NOSLEEP")"
@@ -782,5 +798,60 @@ EOF
       apt_install firefox-esr || true
     fi
   fi
+fi
+
+if [[ "$OPT_VMTOOLS" == "Y" ]]; then
+  THUFUR_INSTALLED=0
+  if [[ "$VM_KIND" == "thufur" || -d "$SD/thufur-tools" ]]; then
+    THUFUR_INSTALLER=""
+    for candidate in "$SD/thufur-tools/install.sh" "$SD/thufur-tools/linux/install.sh"; do
+      [[ -f "$candidate" ]] && { THUFUR_INSTALLER="$candidate"; break; }
+    done
+    if [[ -z "$THUFUR_INSTALLER" && -d "$SD/thufur-tools" ]]; then
+      THUFUR_INSTALLER="$(find "$SD/thufur-tools" -maxdepth 3 -name 'install.sh' -type f 2>/dev/null | head -n 1 || true)"
+    fi
+    if [[ -n "$THUFUR_INSTALLER" ]]; then
+      printf '  %s\n' "$(T "正在通过 $THUFUR_INSTALLER 安装 Thufur Tools ..." "Installing Thufur Tools via $THUFUR_INSTALLER ...")"
+      if (cd "$(dirname "$THUFUR_INSTALLER")" && bash "$THUFUR_INSTALLER"); then
+        THUFUR_INSTALLED=1
+      else
+        printf '  [WARN] %s\n' "$(T "Thufur Tools install.sh 安装失败，自动回退安装 open-vm-tools。" "Thufur Tools install.sh failed; falling back to open-vm-tools.")"
+      fi
+    elif [[ "$VM_KIND" == "thufur" ]]; then
+      printf '  [INFO] %s\n' "$(T "未找到内置 thufur-tools/install.sh，改为安装兼容的 open-vm-tools。" "Bundled thufur-tools/install.sh not found; installing compatible open-vm-tools.")"
+    fi
+  fi
+  if (( THUFUR_INSTALLED == 0 )); then
+    printf '  %s\n' "$(T "正在安装 open-vm-tools..." "Installing open-vm-tools...")"
+    apt_update_once
+    if [[ "$OPT_DESKTOP" != "none" ]] || dpkg -l xserver-xorg-core >/dev/null 2>&1 || dpkg -l gdm3 >/dev/null 2>&1; then
+      apt-get install -y -qq -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" open-vm-tools open-vm-tools-desktop >/dev/null
+    else
+      apt-get install -y -qq -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" open-vm-tools >/dev/null
+    fi
+    systemctl enable --now open-vm-tools >/dev/null 2>&1 || true
+    if [[ "$VM_KIND" == "vmware" ]] && command -v vmhgfs-fuse >/dev/null 2>&1; then
+      mkdir -p /mnt/hgfs
+      if [[ -f /etc/fstab ]] && ! grep -q '[[:space:]]/mnt/hgfs[[:space:]]' /etc/fstab; then
+        backup_once /etc/fstab
+        echo '.host:/ /mnt/hgfs fuse.vmhgfs-fuse allow_other,nofail,x-systemd.automount 0 0' >> /etc/fstab
+        systemctl daemon-reload >/dev/null 2>&1 || true
+      fi
+    fi
+  fi
+fi
+
+# [9/12] Unattended-upgrades
+printf '%s\n' "$(T "[9/12] 禁用后台自动更新 ($OPT_NO_UU)" "[9/12] Disable unattended-upgrades ($OPT_NO_UU)")"
+if [[ "$OPT_NO_UU" == "Y" ]]; then
+  systemctl disable --now unattended-upgrades apt-daily.timer apt-daily-upgrade.timer >/dev/null 2>&1 || true
+fi
+
+# [10/12] UFW firewall
+printf '%s\n' "$(T "[10/12] UFW 防火墙 ($OPT_UFW)" "[10/12] UFW firewall ($OPT_UFW)")"
+if [[ "$OPT_UFW" == "Y" ]]; then
+  apt_install ufw
+  ufw allow OpenSSH >/dev/null
+  ufw --force enable >/dev/null
 fi
 
