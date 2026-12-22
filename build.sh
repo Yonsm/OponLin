@@ -342,6 +342,56 @@ confirm_vm_config() {
   esac
 }
 
+download_file() {
+  local url="$1" dest="$2"
+  if command -v aria2c >/dev/null 2>&1; then
+    aria2c -c -x 8 -s 8 -k 1M --file-allocation=none --max-tries=5 --retry-wait=2 \
+      -d "$(dirname "$dest")" -o "$(basename "$dest")" "$url"
+  else
+    curl -fL -C - --retry 5 --retry-delay 2 --progress-bar -o "$dest" "$url"
+  fi
+}
 
-print_usage() { printf "%s\n" "Usage: $0 [options]"; }
+fetch_debian_netinst() {
+  local arch="$1"
+  mkdir -p "$LIN_ISO_DIR"
+  local official_base="https://cdimage.debian.org/debian-cd/current/${arch}/iso-cd"
+  local dl_base="${LIN_CD_MIRROR:+${LIN_CD_MIRROR%/}/current/${arch}/iso-cd}"
+  dl_base="${dl_base:-$official_base}"
+  local sums line expected iso_name
+  sums=$(curl -fsSL "$official_base/SHA256SUMS")
+  line=$(printf '%s\n' "$sums" | awk -v a="$arch" '$2 ~ ("-" a "-netinst\\.iso$") {print; exit}')
+  expected=$(printf '%s' "$line" | awk '{print $1}')
+  iso_name=$(printf '%s' "$line" | awk '{print $2}')
+  [[ -n "$iso_name" && -n "$expected" ]] || { echo "Failed to resolve latest Debian ${arch} netinst ISO." >&2; exit 1; }
+  if [[ -f "$LIN_ISO_DIR/$iso_name" ]] && (cd "$LIN_ISO_DIR" && printf '%s  %s\n' "$expected" "$iso_name" | shasum -a 256 -c - >/dev/null 2>&1); then
+    echo "Already up to date: $LIN_ISO_DIR/$iso_name"
+  else
+    echo "Fetching $iso_name from $dl_base ..."
+    download_file "$dl_base/$iso_name" "$LIN_ISO_DIR/$iso_name"
+    (cd "$LIN_ISO_DIR" && printf '%s  %s\n' "$expected" "$iso_name" | shasum -a 256 -c -)
+  fi
+  ls -lh "$LIN_ISO_DIR/$iso_name"
+  PICKED_ISO="$LIN_ISO_DIR/$iso_name"
+  PICKED_ARCH="$arch"
+}
+
+prompt_fetch_netinst() {
+  local arch="$1" hint
+  [[ -t 0 ]] || return 1
+  if [[ "${LIN_CD_MIRROR:-}" == *tuna* ]]; then
+    hint=$(T "清华源加速，校验官方 SHA256" "TUNA mirror, official SHA256")
+  else
+    hint=$(T "校验官方 SHA256" "official SHA256")
+  fi
+  if ask_yn "$(T "当前目录未找到原版 Linux ISO，是否自动下载最新官方 Debian 13 (${arch}) netinst ISO（${hint}）？" "No Linux ISO found here. Download latest official Debian 13 (${arch}) netinst ISO (${hint})?")" Y; then
+    fetch_debian_netinst "$arch"
+    return 0
+  fi
+  return 1
+}
+
+
+print_usage() { printf "%s\n" "Usage: $0 [--fetch] [options]"; }
+if (( DO_FETCH == 1 )); then fetch_debian_netinst "${ARCH:-arm64}"; exit 0; fi
 print_usage
