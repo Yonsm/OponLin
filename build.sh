@@ -391,6 +391,271 @@ prompt_fetch_netinst() {
   return 1
 }
 
+extract_iso() {
+  local iso_path="$1" dest_dir="$2" dev
+  hdiutil detach -force "$TOOLS_MNT" >/dev/null 2>&1 || true
+  rm -rf "$TOOLS_MNT"
+  mkdir -p "$TOOLS_MNT" "$dest_dir"
+  dev=$(hdiutil attach "$iso_path" -nobrowse -readonly -mountpoint "$TOOLS_MNT" 2>/dev/null | awk 'NR==1{print $1}')
+  cp -RX "$TOOLS_MNT"/* "$dest_dir/"
+  hdiutil detach -force "${dev:-$TOOLS_MNT}" >/dev/null 2>&1 || true
+  chmod -R u+w "$dest_dir"
+}
+
+# 渲染公共部署目录（setup.env、setup.sh、preseed.cfg、authorized_keys）
+render_stage() {
+  local host_name="$1"
+  rm -rf "$STAGE"
+  mkdir -p "$STAGE"
+
+  # 写入合并后的有效 setup.env（含核心变量及所有已设置的 OPT_* 开关）
+  {
+    printf 'LIN_HOST=%s\n' "$host_name"
+    local v
+    for v in "${_SETUP_VARS[@]}"; do
+      [[ "$v" == "LIN_HOST" || "$v" == "LIN_PASS" || "$v" == "LIN_CD_MIRROR" ]] && continue
+      [[ "${!v+x}" == "x" ]] && printf '%s=%s\n' "$v" "${!v}"
+    done
+    while IFS= read -r v; do
+      [[ -n "$v" ]] && printf '%s=%s\n' "$v" "${!v}"
+    done < <(compgen -e OPT_ | sort || true)
+  } > "$STAGE/setup.env"
+
+  cp setup.sh "$STAGE/setup.sh"
+  chmod +x "$STAGE/setup.sh"
+
+  if [[ -n "${SSH_KEYS:-}" ]]; then
+    : > "$STAGE/authorized_keys"
+    local kp
+    for kp in $SSH_KEYS; do
+      kp="${kp/#\~/$HOME}"
+      [[ -f "$kp" ]] && awk 'NF' "$kp" >> "$STAGE/authorized_keys"
+    done
+    [[ ! -s "$STAGE/authorized_keys" ]] && rm -f "$STAGE/authorized_keys"
+  fi
+
+  STAGE="$STAGE" TARGET_HOST="$host_name" python3 - << 'PY'
+import base64, os
+from urllib.parse import urlparse
+
+stage = os.environ['STAGE']
+mirror = os.environ.get('LIN_MIRROR', '').strip()
+mirror_host = urlparse(mirror).netloc if mirror else 'deb.debian.org'
+if not mirror_host:
+    mirror_host = mirror.split('/')[0] if mirror else 'deb.debian.org'
+security_host = mirror_host if mirror else 'security.debian.org'
+
+user = os.environ.get('LIN_USER', 'admin')
+fullname = os.environ.get('LIN_NAME') or os.environ.get('LIN_USER', 'admin')
+password = os.environ.get('LIN_PASS', '12345678')
+host = os.environ['TARGET_HOST']
+tz = os.environ.get('LIN_TZ', 'Asia/Shanghai')
+
+reps = {
+    '__USER__': user,
+    '__FULLNAME__': fullname,
+    '__PASS_B64__': base64.b64encode(f'{user}:{password}\n'.encode('utf-8')).decode('ascii'),
+    '__HOST__': host,
+    '__TZ__': tz,
+    '__MIRROR_HOST__': mirror_host,
+    '__SECURITY_HOST__': security_host,
+}
+with open('preseed.cfg', 'r', encoding='utf-8') as f:
+    s = f.read().replace('\r\n', '\n')
+for k, v in reps.items():
+    s = s.replace(k, v)
+with open(f'{stage}/preseed.cfg', 'wb') as f:
+    f.write(s.encode('utf-8'))
+PY
+  return 0
+}
+
+# 从 Debian netinst ISO 抽取 UEFI 引导与内核，将 preseed.cfg 追加进 initrd-auto.gz 并写入自动引导 GRUB 配置
+# mode=minimal（虚拟机 ~45MB 无人值守引导盘，不重打包原盘 ISO）；mode=full（物理机单张完整镜像）
+prepare_unattended_boot() {
+  local src_iso="$1" lin_arch="$2" mode="${3:-minimal}" inst_dir="install.a64"
+  [[ "$lin_arch" != "arm64" ]] && inst_dir="install.amd"
+  [[ -n "$src_iso" && -f "$src_iso" ]] || return 1
+
+  if [[ "$mode" == "full" ]]; then
+    bsdtar -xf "$src_iso" -C "$STAGE"
+  else
+    bsdtar -xf "$src_iso" -C "$STAGE" \
+      --include 'EFI/*' --include 'boot/grub/*' \
+      --include "${inst_dir}/vmlinuz" --include "${inst_dir}/initrd.gz" 2>/dev/null || true
+  fi
+  chmod -R u+w "$STAGE"
+
+  if [[ ! -f "$STAGE/${inst_dir}/vmlinuz" || ! -f "$STAGE/${inst_dir}/initrd.gz" ]]; then
+    printf '[WARN] %s\n' "$(T "未在 ISO 中找到 Debian ${inst_dir} 内核，跳过无人值守引导注入。" "Debian ${inst_dir} kernel not found in ISO; skipping unattended boot injection.")" >&2
+    return 1
+  fi
+
+  # 将渲染后的 preseed.cfg 压成 cpio.gz 并串联到 initrd.gz 尾部（Linux 内核自动解包到 /preseed.cfg）
+  (cd "$STAGE" && printf 'preseed.cfg\n' | cpio -H newc -o --quiet | gzip -9) > "$STAGE/.preseed.cpio.gz"
+  cat "$STAGE/${inst_dir}/initrd.gz" "$STAGE/.preseed.cpio.gz" > "$STAGE/${inst_dir}/initrd-auto.gz"
+  rm -f "$STAGE/.preseed.cpio.gz"
+
+  mkdir -p "$STAGE/EFI/debian" "$STAGE/boot/grub"
+  cat << 'EOF' > "$STAGE/EFI/debian/grub.cfg"
+search --no-floppy --label --set=root OPONLIN
+set prefix=($root)/boot/grub
+configfile ($root)/boot/grub/grub.cfg
+EOF
+
+  cat << EOF > "$STAGE/boot/grub/grub.cfg"
+set default=0
+set timeout=3
+set menu_color_normal=cyan/blue
+set menu_color_highlight=white/blue
+insmod gzio
+
+menuentry 'OponLin Unattended Install (Debian)' {
+    linux /${inst_dir}/vmlinuz auto=true priority=critical file=/preseed.cfg --- quiet
+    initrd /${inst_dir}/initrd-auto.gz
+}
+menuentry 'Manual Install (Debian)' {
+    linux /${inst_dir}/vmlinuz --- quiet
+    initrd /${inst_dir}/initrd.gz
+}
+EOF
+
+  # FAT32 不支持符号链接：全量模式下去掉自环链接（如 debian -> .）并实体化其他符号链接
+  if [[ "$mode" == "full" ]]; then
+    python3 - "$STAGE" << 'PY'
+import os, shutil, sys
+root = os.path.realpath(sys.argv[1])
+for dirpath, dirnames, filenames in os.walk(root, topdown=True, followlinks=False):
+    for name in list(dirnames) + list(filenames):
+        p = os.path.join(dirpath, name)
+        if not os.path.islink(p):
+            continue
+        target = os.path.realpath(p)
+        os.unlink(p)
+        if not os.path.exists(target) or target == root or dirpath.startswith(target + os.sep) or target == dirpath:
+            continue
+        if os.path.isdir(target):
+            shutil.copytree(target, p, symlinks=False)
+        else:
+            shutil.copy2(target, p)
+PY
+  fi
+  return 0
+}
+
+patch_efi_img() {
+  local efi_img="$1" dev
+  [[ -f "$efi_img" && -f "$STAGE/EFI/debian/grub.cfg" ]] || return 0
+  hdiutil detach -force "$IMG_MNT" >/dev/null 2>&1 || true
+  rm -rf "$IMG_MNT"
+  mkdir -p "$IMG_MNT"
+  dev=$(hdiutil attach -imagekey diskimage-class=CRawDiskImage -nobrowse -mountpoint "$IMG_MNT" "$efi_img" 2>/dev/null | awk 'NR==1{print $1}') || return 0
+  if [[ -d "$IMG_MNT/EFI/debian" ]]; then
+    cp "$STAGE/EFI/debian/grub.cfg" "$IMG_MNT/EFI/debian/grub.cfg"
+  fi
+  sync
+  hdiutil detach -force "${dev:-$IMG_MNT}" >/dev/null 2>&1 || true
+}
+
+make_fat_img() {
+  local src_dir="$1" out_img="$2" vol_label="${3:-OPONLIN}" pad_mb="${4:-24}"
+  local stage_mb img_mb img_dev
+  stage_mb=$(du -sm "$src_dir" | awk '{print $1}')
+  img_mb=$(( stage_mb + pad_mb ))
+  (( img_mb < 64 )) && img_mb=64
+
+  hdiutil detach -force "$IMG_MNT" >/dev/null 2>&1 || true
+  rm -rf "$IMG_MNT" "$TMP_IMG"
+  mkdir -p "$IMG_MNT"
+  dd if=/dev/zero of="$TMP_IMG" bs=1m count="$img_mb" 2>/dev/null
+  img_dev=$(hdiutil attach -imagekey diskimage-class=CRawDiskImage -nomount "$TMP_IMG" 2>/dev/null | awk 'NR==1{print $1}')
+  [[ -n "$img_dev" ]] || { echo "Failed to attach temp image: $TMP_IMG" >&2; return 1; }
+  diskutil eraseDisk MS-DOS "$vol_label" MBRFormat "$img_dev" >/dev/null
+  diskutil unmount "${img_dev}s1" >/dev/null 2>&1 || true
+  diskutil mount -mountPoint "$IMG_MNT" "${img_dev}s1" >/dev/null
+  COPYFILE_DISABLE=1 cp -RX "$src_dir"/* "$IMG_MNT/"
+  if [[ -d "$src_dir/.disk" ]]; then
+    COPYFILE_DISABLE=1 cp -RX "$src_dir/.disk" "$IMG_MNT/"
+  fi
+  find "$IMG_MNT" -name '._*' -delete
+  sync
+  hdiutil detach -force "${img_dev:-$IMG_MNT}" >/dev/null 2>&1 || true
+
+  mkdir -p "$(dirname "$out_img")"
+  mv -f "$TMP_IMG" "$out_img"
+  ls -lh "$out_img"
+}
+
+raw_to_qcow2() {
+  local raw_img="$1" out_qcow2="$2"
+  mkdir -p "$(dirname "$out_qcow2")"
+  python3 - "$raw_img" "$out_qcow2" << 'PY'
+import os, struct, sys
+src, dst = sys.argv[1], sys.argv[2]
+raw_size = os.path.getsize(src)
+bits = 16
+cluster = 1 << bits
+size = ((raw_size + 511) // 512) * 512
+n_clusters = (size + cluster - 1) // cluster
+l2_entries = cluster // 8
+l1_size = max(1, (n_clusters + l2_entries - 1) // l2_entries)
+l1_clusters = max(1, (l1_size * 8 + cluster - 1) // cluster)
+max_host = 2 + 1 + l1_clusters + l1_size + n_clusters
+rb_clusters = max(1, (max_host + (cluster // 2) - 1) // (cluster // 2))
+l1_start = 2 + rb_clusters
+l2_start = l1_start + l1_clusters
+next_c = l2_start + l1_size
+
+l1 = bytearray(l1_size * 8)
+for i in range(l1_size):
+    struct.pack_into('>Q', l1, i * 8, (1 << 63) | ((l2_start + i) * cluster))
+l2 = bytearray(l1_size * cluster)
+zero = bytes(cluster)
+
+tmp = dst + '.tmp'
+with open(src, 'rb') as fin, open(tmp, 'wb') as fout:
+    fout.seek(next_c * cluster)
+    for idx in range(n_clusters):
+        buf = fin.read(cluster)
+        if not buf:
+            break
+        if len(buf) < cluster:
+            buf += bytes(cluster - len(buf))
+        if buf == zero:
+            continue
+        fout.write(buf)
+        struct.pack_into('>Q', l2, idx * 8, (1 << 63) | (next_c * cluster))
+        next_c += 1
+
+    hdr = bytearray(104)
+    hdr[0:4] = b'QFI\xfb'
+    struct.pack_into('>I', hdr, 4, 3)
+    struct.pack_into('>IQ', hdr, 20, bits, size)
+    struct.pack_into('>IQQI', hdr, 36, l1_size, l1_start * cluster, cluster, 1)
+    struct.pack_into('>II', hdr, 96, 4, 104)
+    fout.seek(0)
+    fout.write(hdr)
+
+    rt = bytearray(rb_clusters * 8)
+    for i in range(rb_clusters):
+        struct.pack_into('>Q', rt, i * 8, (2 + i) * cluster)
+    fout.seek(cluster)
+    fout.write(rt)
+
+    fout.seek(2 * cluster)
+    fout.write(b'\x00\x01' * next_c)
+
+    fout.seek(l1_start * cluster)
+    fout.write(l1)
+
+    fout.seek(l2_start * cluster)
+    fout.write(l2)
+
+os.replace(tmp, dst)
+PY
+  ls -lh "$out_qcow2"
+}
+
 
 print_usage() { printf "%s\n" "Usage: $0 [--fetch] [options]"; }
 if (( DO_FETCH == 1 )); then fetch_debian_netinst "${ARCH:-arm64}"; exit 0; fi
