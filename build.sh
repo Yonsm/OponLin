@@ -656,6 +656,223 @@ PY
   ls -lh "$out_qcow2"
 }
 
+build_vmware() {
+  local iso_out="$WORK_DIR/vmware-setup.iso" src_iso lin_arch vdisk_mgr
+  CUR_HOST="${LIN_HOST:-Lin}"; CUR_VM_DIR="$VMWARE_VM_DIR"; CUR_DISK_GB="${VM_DISK_GB:-60}"
+  pick_src_iso ""
+  src_iso="$CUR_ISO"
+  lin_arch=$(detect_arch "$src_iso" "${VM_ARCH:-auto}" "$CUR_ARCH")
+  [[ "$DO_FETCH" == "1" ]] && fetch_debian_netinst "$lin_arch"
+  [[ "$DO_FETCH" == "1" && -n "$PICKED_ISO" ]] && src_iso="$PICKED_ISO"
+
+  if [[ -z "$src_iso" || ! -f "$src_iso" ]]; then
+    if [[ -n "$CUR_VM_DIR" && ! -f "$CUR_VM_DIR/Lin.vmx" ]]; then
+      if prompt_fetch_netinst "$lin_arch"; then
+        src_iso="$PICKED_ISO"
+      else
+        printf '%s %s\n' "$(T "未找到原版 Linux ISO：" "Linux ISO not found:")" "${src_iso:-<none>}" >&2
+        printf '%s\n' "$(T "请将原版 Debian ISO 放到当前目录，或运行 ./build.sh vmware --fetch 自动拉取。" "Place a Debian ISO in the current directory, or run ./build.sh vmware --fetch.")" >&2
+        return 1
+      fi
+    else
+      printf '[WARN] %s %s\n' "$(T "未找到原版 ISO，仅刷新配置盘：" "Linux ISO not found; refreshing config ISO only:")" "$iso_out" >&2
+    fi
+  fi
+
+  vdisk_mgr=$(vmware_lib -x vmware-vdiskmanager)
+  if [[ -n "$CUR_VM_DIR" && ! -f "$CUR_VM_DIR/Lin.vmx" && -n "$vdisk_mgr" ]]; then
+    calc_vm_resources "${VM_CPUS:-}" "${VM_MEM_MB:-}"
+    confirm_vm_config vmware || return 0
+    VMWARE_VM_DIR="$CUR_VM_DIR"
+  fi
+  local host_name="$CUR_HOST"
+  echo "==> Building ${host_name} (VMware Fusion, ${lin_arch})..."
+  render_stage "$host_name"
+  if [[ -n "$src_iso" && -f "$src_iso" ]]; then
+    prepare_unattended_boot "$src_iso" "$lin_arch" minimal || true
+  fi
+
+  local mkisofs_bin vol_label="OPONLIN"
+  mkisofs_bin=$(vmware_lib -x mkisofs)
+
+  rm -f "$TMP_ISO"
+  if [[ -n "$mkisofs_bin" ]]; then
+    if [[ -f "$STAGE/boot/grub/efi.img" ]]; then
+      patch_efi_img "$STAGE/boot/grub/efi.img"
+      "$mkisofs_bin" -J -joliet-long -r -V "$vol_label" -eltorito-platform efi -b boot/grub/efi.img -no-emul-boot -o "$TMP_ISO" "$STAGE" >/dev/null 2>&1
+    else
+      "$mkisofs_bin" -J -joliet-long -r -V "$vol_label" -o "$TMP_ISO" "$STAGE" >/dev/null 2>&1
+    fi
+  else
+    hdiutil makehybrid -quiet -iso -joliet -default-volume-name "$vol_label" -o "$TMP_ISO" "$STAGE"
+  fi
+  mkdir -p "$(dirname "$iso_out")"
+  mv -f "$TMP_ISO" "$iso_out"
+  ls -lh "$iso_out"
+
+  if [[ -n "${VMWARE_VM_DIR:-}" && -f "$VMWARE_VM_DIR/Lin.vmx" ]]; then
+    if vmware_is_running; then
+      printf '[WARN] %s\n' "$(T "VMware 虚拟机正在运行，引导盘已更新，建议关机后再刷新以生效。" "VMware VM is running; setup ISO updated—shut down VM to apply .vmx changes.")" >&2
+    fi
+    python3 - "$VMWARE_VM_DIR/Lin.vmx" "$iso_out" << 'PY'
+import re, sys
+p, iso = sys.argv[1], sys.argv[2]
+with open(p, 'r', encoding='utf-8') as f:
+    s = f.read()
+s2 = re.sub(r'(?m)^sata0:1\.fileName\s*=\s*".*"$', f'sata0:1.fileName = "{iso}"', s)
+s2 = re.sub(r'(?m)^sata0:1\.present\s*=\s*".*"$', 'sata0:1.present = "TRUE"', s2)
+if s2 != s:
+    with open(p, 'w', encoding='utf-8') as f:
+        f.write(s2)
+    print(f'Re-attached setup ISO: {p}')
+PY
+    printf '%s\n' "$(T "已刷新引导盘：$(basename "$iso_out")" "Refreshed boot ISO: $(basename "$iso_out")")"
+    printf '%s\n' "$(T "下一步：" "Next steps:")"
+    printf '  1. %s\n' "$(T "启动 $(basename "$VMWARE_VM_DIR")，登录后运行 /opt/oponlin/setup.sh" "Start $(basename "$VMWARE_VM_DIR") and run /opt/oponlin/setup.sh")"
+    printf '  2. %s\n' "$(T "完成后回到 macOS 运行 $0 finish 收尾" "Return to macOS and run $0 finish to finalize")"
+    return 0
+  fi
+
+  if [[ -n "${VMWARE_VM_DIR:-}" && ! -f "$VMWARE_VM_DIR/Lin.vmx" && -n "$vdisk_mgr" ]]; then
+    local vm_vram_kb=4194304 vm_disk_gb="$CUR_DISK_GB" guest_os="arm-debian12-64" vm_uuid
+    (( VM_MEM_MB >= 12288 )) && vm_vram_kb=8388608
+    [[ "$lin_arch" != "arm64" ]] && guest_os="debian12-64"
+    vm_uuid=$(python3 -c 'import uuid; b=uuid.uuid4().bytes; print("52 "+" ".join(f"{x:02x}" for x in b[1:8])+"-"+" ".join(f"{x:02x}" for x in b[8:16]))')
+
+    mkdir -p "$VMWARE_VM_DIR"
+    if [[ ! -f "$VMWARE_VM_DIR/Lin.vmdk" ]]; then
+      "$vdisk_mgr" -c -s "${vm_disk_gb}GB" -a lsilogic -t 0 "$VMWARE_VM_DIR/Lin.vmdk" >/dev/null
+    fi
+
+    cat << VMXEOF > "$VMWARE_VM_DIR/Lin.vmx"
+.encoding = "UTF-8"
+config.version = "8"
+virtualHW.version = "22"
+mks.enable3d = "TRUE"
+svga.graphicsMemoryKB = "$vm_vram_kb"
+gui.fitGuestUsingNativeDisplayResolution = "TRUE"
+mainMem.useNamedFile = "FALSE"
+pciBridge4.present = "TRUE"
+pciBridge4.virtualDev = "pcieRootPort"
+pciBridge4.functions = "8"
+pciBridge5.present = "TRUE"
+pciBridge5.virtualDev = "pcieRootPort"
+pciBridge5.functions = "8"
+pciBridge6.present = "TRUE"
+pciBridge6.virtualDev = "pcieRootPort"
+pciBridge6.functions = "8"
+pciBridge7.present = "TRUE"
+pciBridge7.virtualDev = "pcieRootPort"
+pciBridge7.functions = "8"
+vmci0.present = "TRUE"
+hpet0.present = "TRUE"
+nvram = "Lin.nvram"
+virtualHW.productCompatibility = "hosted"
+powerType.powerOff = "soft"
+powerType.powerOn = "soft"
+powerType.suspend = "soft"
+powerType.reset = "soft"
+displayName = "$host_name"
+firmware = "efi"
+guestOS = "$guest_os"
+tools.syncTime = "TRUE"
+tools.remindInstall = "FALSE"
+tools.upgrade.policy = "upgradeAtPowerCycle"
+sound.autoDetect = "TRUE"
+sound.virtualDev = "hdaudio"
+sound.fileName = "-1"
+sound.present = "TRUE"
+numvcpus = "$VM_CPUS"
+cpuid.coresPerSocket = "$VM_CPUS"
+memsize = "$VM_MEM_MB"
+sata0.present = "TRUE"
+nvme0.present = "TRUE"
+nvme0:0.fileName = "Lin.vmdk"
+nvme0:0.present = "TRUE"
+sata0:1.deviceType = "cdrom-image"
+sata0:1.fileName = "$iso_out"
+sata0:1.present = "TRUE"
+sata0:2.deviceType = "cdrom-image"
+sata0:2.fileName = "${src_iso:-}"
+sata0:2.present = "TRUE"
+usb.present = "TRUE"
+usb_xhci.present = "TRUE"
+ethernet0.connectionType = "nat"
+ethernet0.addressType = "generated"
+ethernet0.linkStatePropagation.enable = "TRUE"
+ethernet0.virtualDev = "vmxnet3"
+ethernet0.present = "TRUE"
+floppy0.present = "FALSE"
+extendedConfigFile = "Lin.vmxf"
+cleanShutdown = "TRUE"
+uuid.action = "keep"
+VMXEOF
+    cat << VMXFEOF > "$VMWARE_VM_DIR/Lin.vmxf"
+<?xml version="1.0"?>
+<Foundry>
+<VM>
+<VMId type="string">$vm_uuid</VMId>
+<ClientMetaData>
+<clientMetaDataAttributes/>
+<HistoryEventList/></ClientMetaData>
+<vmxPathName type="string">Lin.vmx</vmxPathName></VM></Foundry>
+VMXFEOF
+    echo "Created VM: $VMWARE_VM_DIR (${VM_CPUS} vCPU, $((VM_MEM_MB/1024)) GB RAM, ${vm_disk_gb} GB disk)"
+    printf '%s\n' "$(T "已生成：$(basename "$VMWARE_VM_DIR")（已自动挂载 $(basename "$iso_out") + 原盘 ISO）。" "Generated: $(basename "$VMWARE_VM_DIR") (auto-attached $(basename "$iso_out") + original ISO).")"
+    printf '%s\n' "$(T "下一步：" "Next steps:")"
+    printf '  1. %s\n' "$(T "打开 $(basename "$VMWARE_VM_DIR")，3 秒自动开始无人值守装机并重启" "Open $(basename "$VMWARE_VM_DIR") (auto-installs in 3s and reboots)")"
+    printf '  2. %s\n' "$(T "首次登录自动运行 /opt/oponlin/setup.sh" "First login auto-runs /opt/oponlin/setup.sh")"
+    printf '  3. %s\n' "$(T "回到 macOS 运行 $0 finish 收尾并建快照" "Return to macOS and run $0 finish to finalize & snapshot")"
+    prompt_start_vm vmware "$VMWARE_VM_DIR"
+  elif [[ -n "${VMWARE_VM_DIR:-}" && ! -f "$VMWARE_VM_DIR/Lin.vmx" && -z "$vdisk_mgr" ]]; then
+    printf '[WARN] %s\n' "$(T "未检测到 VMware Fusion，已仅生成引导盘：${iso_out}。如需自动建机，请安装 VMware Fusion 后重跑 $0 vmware。" "VMware Fusion not found; generated setup ISO only: ${iso_out}. Install VMware Fusion and re-run $0 vmware to create the VM.")" >&2
+  fi
+}
+
+ask_yn() {
+  local prompt="$1" default="${2:-Y}" ans
+  if [[ "$default" == "Y" ]]; then
+    read -r -p "$prompt [Y/n]: " ans || return 1
+    [[ -z "$ans" || "$ans" =~ ^[Yy] ]]
+  else
+    read -r -p "$prompt [y/N]: " ans || return 1
+    [[ "$ans" =~ ^[Yy] ]]
+  fi
+}
+
+prompt_start_vm() {
+  local plat="$1" vm_dir="$2" mode="${3:-install}" vmrun_bin prompt_msg
+  VM_STARTED=0
+  [[ -t 0 && -d "$vm_dir" ]] || return 0
+  if [[ "$mode" == "use" ]]; then
+    prompt_msg="$(T "是否立即启动 $(basename "$vm_dir")？" "Start $(basename "$vm_dir") now?")"
+  else
+    prompt_msg="$(T "是否立即启动 $(basename "$vm_dir") 开始安装？" "Start $(basename "$vm_dir") now to begin installation?")"
+  fi
+  if ask_yn "$prompt_msg" Y; then
+    VM_STARTED=1
+    if [[ "$plat" == "vmware" ]]; then
+      vmrun_bin=$(vmware_lib -x vmrun)
+      if [[ -n "$vmrun_bin" && -f "$vm_dir/Lin.vmx" ]]; then
+        "$vmrun_bin" start "$vm_dir/Lin.vmx" gui >/dev/null 2>&1 || open "$vm_dir"
+      else
+        open "$vm_dir"
+      fi
+    else
+      open "$vm_dir"
+      printf '%s\n' "$(T "已在 Thufur 打开 $(basename "$vm_dir")，请在窗口中点击启动按钮。" "Opened $(basename "$vm_dir") in Thufur; click Start in the window.")"
+    fi
+  fi
+}
+
+vmware_is_running() {
+  [[ -n "${VMWARE_VM_DIR:-}" ]] && ls -d "$VMWARE_VM_DIR"/*.lck >/dev/null 2>&1
+}
+
+vmware_has_media() {
+  [[ -n "${VMWARE_VM_DIR:-}" && -f "$VMWARE_VM_DIR/Lin.vmx" ]] && grep -qE '^sata0:[12]\.present[[:space:]]*=[[:space:]]*"TRUE"' "$VMWARE_VM_DIR/Lin.vmx"
+}
+
 
 print_usage() { printf "%s\n" "Usage: $0 [--fetch] [options]"; }
 if (( DO_FETCH == 1 )); then fetch_debian_netinst "${ARCH:-arm64}"; exit 0; fi
