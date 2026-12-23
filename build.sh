@@ -829,6 +829,201 @@ VMXFEOF
   fi
 }
 
+build_thufur() {
+  local src_iso img_out="$WORK_DIR/thufur-setup.img" lin_arch thufur_arch thufur_chipset
+  CUR_HOST="${LIN_HOST:-Lin}"; CUR_VM_DIR="$THUFUR_VM_DIR"; CUR_DISK_GB="${VM_DISK_GB:-60}"; CUR_SSH_PORT="${SSH_PORT:-}"
+  pick_src_iso ""
+  src_iso="$CUR_ISO"
+  lin_arch=$(detect_arch "$src_iso" "${VM_ARCH:-auto}" "$CUR_ARCH")
+  [[ "$DO_FETCH" == "1" ]] && fetch_debian_netinst "$lin_arch"
+  [[ "$DO_FETCH" == "1" && -n "$PICKED_ISO" ]] && src_iso="$PICKED_ISO"
+
+  if [[ -z "$src_iso" || ! -f "$src_iso" ]]; then
+    if [[ -n "$CUR_VM_DIR" && ! -f "$CUR_VM_DIR/config.toml" ]]; then
+      if prompt_fetch_netinst "$lin_arch"; then
+        src_iso="$PICKED_ISO"
+      else
+        printf '%s %s\n' "$(T "未找到原版 Linux ISO：" "Linux ISO not found:")" "${src_iso:-<none>}" >&2
+        printf '%s\n' "$(T "请将原版 Debian ISO 放到当前目录，或运行 ./build.sh thufur --fetch 自动拉取。" "Place a Debian ISO in the current directory, or run ./build.sh thufur --fetch.")" >&2
+        return 1
+      fi
+    else
+      local warn_img="$img_out"
+      [[ -n "$CUR_VM_DIR" ]] && warn_img="$CUR_VM_DIR/Disks/Setup.qcow2"
+      printf '[WARN] %s %s\n' "$(T "未找到原版 ISO，仅刷新配置盘：" "Linux ISO not found; refreshing config image only:")" "$warn_img" >&2
+    fi
+  fi
+
+  if [[ "$lin_arch" == "arm64" ]]; then
+    thufur_arch="aarch64"; thufur_chipset="virt"
+  else
+    thufur_arch="x86_64"; thufur_chipset="q35"
+  fi
+  if [[ -n "$CUR_VM_DIR" && ! -f "$CUR_VM_DIR/config.toml" ]]; then
+    calc_vm_resources "${VM_CPUS:-}" "${VM_MEM_MB:-}"
+    confirm_vm_config thufur || return 0
+    THUFUR_VM_DIR="$CUR_VM_DIR"
+  fi
+  local qcow2_out=""
+  if [[ -n "${THUFUR_VM_DIR:-}" ]]; then
+    qcow2_out="$THUFUR_VM_DIR/Disks/Setup.qcow2"
+    img_out="/tmp/oponlin_setup_raw.img"
+    if [[ -f "$THUFUR_VM_DIR/config.toml" ]] && thufur_is_running; then
+      printf '[WARN] %s\n' "$(T "Thufur 虚拟机正在运行，建议关机后再刷新引导盘以避免客户机缓存不一致。" "Thufur VM is running; shut down VM before refreshing setup image to avoid stale FAT cache.")" >&2
+    fi
+  fi
+  local host_name="$CUR_HOST"
+  echo "==> Building ${host_name} (Thufur, ${lin_arch}/${thufur_chipset})..."
+  render_stage "$host_name"
+  if [[ -n "$src_iso" && -f "$src_iso" ]]; then
+    prepare_unattended_boot "$src_iso" "$lin_arch" minimal || true
+  fi
+
+  local tools_iso=""
+  tools_iso=$(thufur_tools_iso)
+  if [[ -n "$tools_iso" ]]; then
+    extract_iso "$tools_iso" "$STAGE/thufur-tools"
+  else
+    printf '[WARN] %s\n' "$(T "未找到 Thufur Tools.iso，引导盘不含驱动/剪贴板；可安装 Thufur 或设置 THUFUR_TOOLS_ISO 后重跑 $0 thufur 刷新（装完 Linux 也会自动回退 open-vm-tools）。" "Thufur Tools.iso not found; setup image omits Thufur Tools (install Thufur or set THUFUR_TOOLS_ISO and re-run $0 thufur; setup.sh falls back to open-vm-tools).")" >&2
+  fi
+
+  make_fat_img "$STAGE" "$img_out" OPONLIN 24
+  if [[ -n "$qcow2_out" ]]; then
+    raw_to_qcow2 "$img_out" "$qcow2_out"
+    rm -f "$img_out"
+  fi
+
+  if [[ -z "${THUFUR_VM_DIR:-}" ]]; then
+    printf '%s\n' "$(T "下一步：将 $img_out 挂载为虚拟机磁盘并从 UEFI 启动，自动装完后运行 /opt/oponlin/setup.sh。" "Next: attach $img_out, boot UEFI for unattended install, then run /opt/oponlin/setup.sh.")"
+    return 0
+  fi
+
+  if [[ -f "$THUFUR_VM_DIR/config.toml" ]]; then
+    python3 - "$THUFUR_VM_DIR/config.toml" << 'PY'
+import re, sys
+p = sys.argv[1]
+with open(p, 'r', encoding='utf-8') as f:
+    s = f.read()
+s2 = re.sub(r'"Removable/Setup\.img"\s*,?\s*', '', s)
+s2 = re.sub(r'(?m)^removable\s*=\s*"Removable/Setup\.img"\n?', '', s2)
+if 'Disks/Setup.qcow2' not in s2:
+    s2 = re.sub(r'(?m)^(media\s*=\s*\[[^\]]*?)(\])', lambda m: m.group(1) + (', ' if m.group(1).rstrip().endswith('"') else '') + '"Disks/Setup.qcow2"' + m.group(2), s2, count=1)
+if s2 != s:
+    with open(p, 'w', encoding='utf-8') as f:
+        f.write(s2)
+PY
+    rm -f "$THUFUR_VM_DIR/Removable/Setup.img"
+    echo "Updated setup disk: $THUFUR_VM_DIR/Disks/Setup.qcow2"
+    printf '%s\n' "$(T "下一步：" "Next steps:")"
+    printf '  1. %s\n' "$(T "启动 $(basename "$THUFUR_VM_DIR")，运行 /opt/oponlin/setup.sh" "Start $(basename "$THUFUR_VM_DIR") and run /opt/oponlin/setup.sh")"
+    printf '  2. %s\n' "$(T "完成后回到 macOS 运行 $0 finish 收尾" "Return to macOS and run $0 finish to finalize")"
+    return 0
+  fi
+
+  local thufur_bin qemu_img_bin
+  thufur_bin=$(thufur_cli)
+  qemu_img_bin=$(command -v qemu-img 2>/dev/null || true)
+
+  local vm_disk_gb="$CUR_DISK_GB" vm_uuid media_list='"Disks/Disk.qcow2", "Disks/Setup.qcow2"' ssh_port_toml=""
+  vm_uuid=$(python3 -c 'import uuid; print(uuid.uuid4())')
+  if [[ -n "${CUR_SSH_PORT:-}" ]]; then
+    ssh_port_toml=$(printf '\n[[network.port_mappings]]\nprotocol = "tcp"\nhost_port = %s\nguest_port = 22' "$CUR_SSH_PORT")
+  fi
+
+  mkdir -p "$THUFUR_VM_DIR/Disks" "$THUFUR_VM_DIR/Images" "$THUFUR_VM_DIR/Removable"
+  if [[ ! -f "$THUFUR_VM_DIR/Disks/Disk.qcow2" ]]; then
+    if [[ -n "$thufur_bin" ]]; then
+      "$thufur_bin" disk create "$THUFUR_VM_DIR/Disks/Disk.qcow2" "${vm_disk_gb}G" >/dev/null
+    elif [[ -n "$qemu_img_bin" ]]; then
+      "$qemu_img_bin" create -q -f qcow2 "$THUFUR_VM_DIR/Disks/Disk.qcow2" "${vm_disk_gb}G"
+    else
+      python3 - "$THUFUR_VM_DIR/Disks/Disk.qcow2" "$vm_disk_gb" << 'PY'
+import struct, sys
+path = sys.argv[1]
+size_gb = int(sys.argv[2])
+bits, size = 16, size_gb << 30
+cluster = 1 << bits
+l1_size = (size + cluster * (cluster // 8) - 1) // (cluster * (cluster // 8))
+l1_clusters = max(1, (l1_size * 8 + cluster - 1) // cluster)
+used = 3 + l1_clusters
+hdr = bytearray(104)
+hdr[0:4] = b'QFI\xfb'
+struct.pack_into('>I', hdr, 4, 3)
+struct.pack_into('>IQ', hdr, 20, bits, size)
+struct.pack_into('>IQQI', hdr, 36, l1_size, 3 * cluster, cluster, 1)
+struct.pack_into('>II', hdr, 96, 4, 104)
+with open(path, 'wb') as f:
+    f.write(hdr)
+    f.seek(cluster)
+    f.write(struct.pack('>Q', 2 * cluster))
+    f.seek(2 * cluster)
+    f.write(b'\x00\x01' * used)
+    f.truncate(used * cluster)
+PY
+    fi
+  fi
+
+  if [[ -n "$src_iso" && -f "$src_iso" ]]; then
+    local iso_base
+    iso_base=$(basename "$src_iso")
+    cp -c "$src_iso" "$THUFUR_VM_DIR/Images/$iso_base" 2>/dev/null || cp "$src_iso" "$THUFUR_VM_DIR/Images/$iso_base"
+    media_list="\"Disks/Disk.qcow2\", \"Disks/Setup.qcow2\", \"Images/$iso_base\""
+  fi
+
+  cat << TOMLEOF > "$THUFUR_VM_DIR/config.toml"
+id = "$vm_uuid"
+name = "$host_name"
+
+[guest]
+kind = "linux"
+
+[hardware]
+architecture = "$thufur_arch"
+chipset = "$thufur_chipset"
+cpus = $VM_CPUS
+memory = $VM_MEM_MB
+tpm = true
+serial = false
+vmport = true
+
+[boot]
+firmware = "uefi"
+secure_boot = false
+
+[graphics]
+enabled = true
+auto_resize = true
+
+[audio]
+enabled = true
+input = true
+
+[network]
+enabled = true
+mode = "nat"
+${ssh_port_toml}
+
+[storage]
+media = [$media_list]
+
+[tools]
+clipboard = "both"
+commands = true
+TOMLEOF
+
+  [[ -n "$thufur_bin" ]] && "$thufur_bin" check "$THUFUR_VM_DIR" >/dev/null 2>&1 || true
+  echo "Created VM: $THUFUR_VM_DIR (${VM_CPUS} vCPU, $((VM_MEM_MB/1024)) GB RAM, ${vm_disk_gb} GB disk)"
+  printf '%s\n' "$(T "已生成：$(basename "$THUFUR_VM_DIR")（内含系统盘 + 无人值守引导盘 Disks/Setup.qcow2 + 原盘 ISO 副本）。" "Generated: $(basename "$THUFUR_VM_DIR") (system disk + unattended Disks/Setup.qcow2 + original ISO).")"
+  printf '%s\n' "$(T "下一步：" "Next steps:")"
+  printf '  1. %s\n' "$(T "启动 $(basename "$THUFUR_VM_DIR")，3 秒自动开始无人值守装机并重启" "Start $(basename "$THUFUR_VM_DIR") (auto-installs in 3s and reboots)")"
+  printf '  2. %s\n' "$(T "SSH 就绪后自动运行 /opt/oponlin/setup.sh（或首次登录自动触发）" "Auto-runs /opt/oponlin/setup.sh via SSH (or on first login)")"
+  printf '  3. %s\n' "$(T "回到 macOS 运行 $0 finish 收尾并建快照" "Return to macOS and run $0 finish to finalize & snapshot")"
+  prompt_start_vm thufur "$THUFUR_VM_DIR"
+  if (( VM_STARTED == 1 )); then
+    wait_thufur_install_and_setup
+  fi
+}
+
 ask_yn() {
   local prompt="$1" default="${2:-Y}" ans
   if [[ "$default" == "Y" ]]; then
@@ -869,8 +1064,18 @@ vmware_is_running() {
   [[ -n "${VMWARE_VM_DIR:-}" ]] && ls -d "$VMWARE_VM_DIR"/*.lck >/dev/null 2>&1
 }
 
+thufur_is_running() {
+  [[ -n "${THUFUR_VM_DIR:-}" && -f "$THUFUR_VM_DIR/Disks/Disk.qcow2" ]] && lsof "$THUFUR_VM_DIR/Disks/Disk.qcow2" >/dev/null 2>&1
+}
+
 vmware_has_media() {
   [[ -n "${VMWARE_VM_DIR:-}" && -f "$VMWARE_VM_DIR/Lin.vmx" ]] && grep -qE '^sata0:[12]\.present[[:space:]]*=[[:space:]]*"TRUE"' "$VMWARE_VM_DIR/Lin.vmx"
+}
+
+thufur_has_media() {
+  [[ -n "${THUFUR_VM_DIR:-}" && -f "$THUFUR_VM_DIR/config.toml" ]] || return 1
+  grep -qE '^removable[[:space:]]*=|^media[[:space:]]*=.*(Images/|Disks/Setup\.qcow2|Removable/)' "$THUFUR_VM_DIR/config.toml" && return 0
+  ls "$THUFUR_VM_DIR/Images"/*.iso "$THUFUR_VM_DIR/Disks/Setup.qcow2" "$THUFUR_VM_DIR/Removable/Setup.img" >/dev/null 2>&1
 }
 
 
