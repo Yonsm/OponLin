@@ -1265,6 +1265,97 @@ thufur_has_media() {
   ls "$THUFUR_VM_DIR/Images"/*.iso "$THUFUR_VM_DIR/Disks/Setup.qcow2" "$THUFUR_VM_DIR/Removable/Setup.img" >/dev/null 2>&1
 }
 
+snapshot_vmware() {
+  local custom_name="${1:-}" vmrun_bin snap_name
+  if [[ -z "${VMWARE_VM_DIR:-}" || ! -f "$VMWARE_VM_DIR/Lin.vmx" ]]; then
+    echo "VMware VM not found: ${VMWARE_VM_DIR:-<unset>}" >&2; return 1
+  fi
+  if vmware_is_running; then
+    printf '%s\n' "$(T "VMware 虚拟机正在运行，请先关机后再创建快照。" "VMware VM is running; shut it down before taking a snapshot.")" >&2
+    return 1
+  fi
+  vmrun_bin=$(vmware_lib -x vmrun)
+  if [[ -z "$vmrun_bin" ]]; then
+    printf '%s\n' "$(T "未检测到 vmrun，请在 VMware Fusion 中手动创建快照。" "vmrun not found; please create a snapshot in VMware Fusion.")"
+    return 0
+  fi
+  snap_name="${custom_name:-Baseline}"
+  if [[ -z "$custom_name" ]] && "$vmrun_bin" listSnapshots "$VMWARE_VM_DIR/Lin.vmx" 2>/dev/null | grep -qx "Baseline"; then
+    snap_name="Snap-$(date +%Y%m%d-%H%M%S)"
+  fi
+  if ask_yn "$(T "是否为 $(basename "$VMWARE_VM_DIR") 创建快照（${snap_name}）？" "Create snapshot (${snap_name}) for $(basename "$VMWARE_VM_DIR")?")" Y; then
+    "$vmrun_bin" snapshot "$VMWARE_VM_DIR/Lin.vmx" "$snap_name"
+    printf '%s %s\n' "$(T "已创建快照：" "Created snapshot:")" "$snap_name"
+    if [[ "${FUNCNAME[1]:-}" != finish_* ]]; then
+      printf '%s\n' "$(T "下一步：可直接启动 $(basename "$VMWARE_VM_DIR") 使用；需要回滚时先关机再运行 $0 restore。" "Next: start $(basename "$VMWARE_VM_DIR") as usual; to roll back later, shut down and run $0 restore.")"
+    fi
+  fi
+}
+
+snapshot_thufur() {
+  local custom_name="${1:-}" thufur_bin
+  if [[ -z "${THUFUR_VM_DIR:-}" || ! -f "$THUFUR_VM_DIR/config.toml" ]]; then
+    echo "Thufur VM not found: ${THUFUR_VM_DIR:-<unset>}" >&2; return 1
+  fi
+  if thufur_is_running; then
+    printf '%s\n' "$(T "Thufur 虚拟机正在运行，请先关机后再创建快照。" "Thufur VM is running; shut it down before taking a snapshot.")" >&2
+    return 1
+  fi
+  thufur_bin=$(thufur_cli)
+  if [[ -n "$thufur_bin" ]]; then
+    local snap_name="${custom_name:-Baseline}"
+    if [[ -z "$custom_name" ]] && "$thufur_bin" snapshot list "$THUFUR_VM_DIR" 2>/dev/null | grep -qw "Baseline"; then
+      snap_name="Snap-$(date +%Y%m%d-%H%M%S)"
+    fi
+    if ask_yn "$(T "是否为 $(basename "$THUFUR_VM_DIR") 创建快照（${snap_name}）？" "Create snapshot (${snap_name}) for $(basename "$THUFUR_VM_DIR")?")" Y; then
+      if "$thufur_bin" snapshot create "$THUFUR_VM_DIR" "$snap_name"; then
+        printf '%s %s\n' "$(T "已创建快照：" "Created snapshot:")" "$snap_name"
+        if [[ "${FUNCNAME[1]:-}" != finish_* ]]; then
+          printf '%s\n' "$(T "下一步：可直接启动 $(basename "$THUFUR_VM_DIR") 使用；需要回滚时先关机再运行 $0 restore。" "Next: start $(basename "$THUFUR_VM_DIR") as usual; to roll back later, shut down and run $0 restore.")"
+        fi
+      else
+        printf '[WARN] %s\n' "$(T "自动创建快照失败，请稍后重试或手动备份虚拟机目录。" "Snapshot failed; retry later or back up the VM bundle manually.")" >&2
+      fi
+    fi
+    return 0
+  fi
+  local snap_base="${THUFUR_VM_DIR%/}" snap_dir snap_name snap_hint
+  snap_base="${snap_base%.thufur}"
+  if [[ -n "$custom_name" ]]; then
+    if [[ "$custom_name" == */* || "$custom_name" == *..* ]]; then
+      printf '%s %s\n' "$(T "无效快照名（不能包含 / 或 ..）：" "Invalid snapshot name (cannot contain / or ..):")" "$custom_name" >&2
+      return 1
+    fi
+    snap_dir="${snap_base}-${custom_name}.thufur"
+  else
+    snap_dir="${snap_base}-Baseline.thufur"
+    [[ -e "$snap_dir" ]] && snap_dir="${snap_base}-$(date +%Y%m%d-%H%M%S).thufur"
+  fi
+  if [[ -e "$snap_dir" ]]; then
+    printf '%s %s\n' "$(T "快照目录已存在：" "Snapshot already exists:")" "$snap_dir" >&2
+    return 1
+  fi
+  snap_name=$(basename "$snap_dir")
+  if df -T apfs "$THUFUR_VM_DIR" >/dev/null 2>&1; then
+    snap_hint=$(T "APFS 零拷贝" "APFS zero-copy clone")
+  else
+    snap_hint=$(T "整包复制，非 APFS 卷" "full bundle copy, non-APFS")
+  fi
+  if ask_yn "$(T "是否为 $(basename "$THUFUR_VM_DIR") 创建快照备份（${snap_name}，${snap_hint}）？" "Create snapshot backup for $(basename "$THUFUR_VM_DIR") (${snap_name}, ${snap_hint})?")" Y; then
+    if (cp -c -R "$THUFUR_VM_DIR" "$snap_dir" 2>/dev/null || { rm -rf "$snap_dir" && cp -R "$THUFUR_VM_DIR" "$snap_dir"; }); then
+      rm -f "$snap_dir/.lock"
+      printf '%s %s\n' "$(T "已创建快照备份：" "Created snapshot backup:")" "$snap_dir"
+      if [[ "${FUNCNAME[1]:-}" != finish_* ]]; then
+        printf '%s\n' "$(T "下一步：可直接启动 $(basename "$THUFUR_VM_DIR") 使用；需要回滚时先关机再运行 $0 restore。" "Next: start $(basename "$THUFUR_VM_DIR") as usual; to roll back later, shut down and run $0 restore.")"
+      fi
+    else
+      rm -rf "$snap_dir"
+      printf '[WARN] %s\n' "$(T "快照备份失败。" "Snapshot backup failed.")" >&2
+      return 1
+    fi
+  fi
+}
+
 finish_vmware() {
   if [[ -z "${VMWARE_VM_DIR:-}" || ! -f "$VMWARE_VM_DIR/Lin.vmx" ]]; then
     echo "VMware VM not found: ${VMWARE_VM_DIR:-<unset>}" >&2
