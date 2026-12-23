@@ -1060,6 +1060,115 @@ prompt_start_vm() {
   fi
 }
 
+probe_ssh_banner() {
+  local port="$1"
+  python3 - "$port" << 'PY' 2>/dev/null
+import socket, sys
+try:
+    s = socket.create_connection(("127.0.0.1", int(sys.argv[1])), 3)
+    s.settimeout(3)
+    d = s.recv(32)
+    s.close()
+    sys.exit(0 if d.startswith(b"SSH-") else 1)
+except Exception:
+    sys.exit(1)
+PY
+}
+
+verify_thufur_setup_reboot() {
+  local ssh_port="$1" did_reboot=0 w=0 check_rc=0
+  sleep 3
+  if thufur_is_running && ! probe_ssh_banner "$ssh_port"; then
+    did_reboot=1
+    printf '%s\n' "$(T "检测到连接断开，等待虚拟机重启完成..." "Connection dropped; waiting for VM reboot to settle...")"
+    while (( w < 60 )) && thufur_is_running && ! probe_ssh_banner "$ssh_port"; do
+      sleep 3
+      w=$((w + 3))
+    done
+  fi
+  if probe_ssh_banner "$ssh_port"; then
+    ssh -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=5 -p "$ssh_port" "${LIN_USER:-admin}@127.0.0.1" 'test -f /opt/oponlin/.done' >/dev/null 2>&1 || check_rc=$?
+    (( check_rc == 0 )) && return 0
+    (( check_rc == 1 )) && return 1
+    (( did_reboot == 1 )) && return 0
+  fi
+  return 1
+}
+
+wait_thufur_install_and_setup() {
+  local ssh_port elapsed=0 max_wait=900 seen_running=0
+  [[ -t 0 ]] || return 0
+  ssh_port=$(thufur_ssh_port)
+  [[ -n "$ssh_port" ]] || return 0
+  ask_yn "$(T "是否等待无人值守装机完成（约 3 分钟）并自动通过 SSH 运行 /opt/oponlin/setup.sh？" "Wait for unattended install (~3 min) and auto-run /opt/oponlin/setup.sh via SSH?")" Y || return 0
+  printf '%s\n' "$(T "正在等待 Debian 装机完成并开启 SSH（按 Ctrl+C 可随时退出）..." "Waiting for Debian install & SSH (press Ctrl+C anytime)...")"
+  while (( elapsed < max_wait )); do
+    thufur_is_running && seen_running=1
+    if probe_ssh_banner "$ssh_port"; then
+      sleep 2
+      printf '\n%s\n' "$(T "SSH 已就绪，正在连接并运行 /opt/oponlin/setup.sh..." "SSH ready. Connecting to run /opt/oponlin/setup.sh...")"
+      local lang_flag="--en" ssh_rc=0
+      (( IS_ZH == 1 )) && lang_flag="--zh"
+      ssh -t -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -p "$ssh_port" "${LIN_USER:-admin}@127.0.0.1" "sudo -E /opt/oponlin/setup.sh ${lang_flag}" || ssh_rc=$?
+      if (( ssh_rc == 255 )); then
+        if verify_thufur_setup_reboot "$ssh_port"; then
+          printf '[INFO] %s\n' "$(T "已确认 setup.sh 完成并重启就绪，继续后续收尾流程。" "Confirmed setup.sh completed and VM rebooted; continuing to finalize.")"
+        else
+          printf '[WARN] %s\n' "$(T "SSH 连接中断且未检测到 /opt/oponlin/.done，已跳过自动收尾。修复或重试后可运行 $0 finish。" "SSH disconnected without /opt/oponlin/.done; skipping finalize. Re-run $0 finish after fixing.")" >&2
+          return 1
+        fi
+      elif (( ssh_rc != 0 )); then
+        printf '[WARN] %s\n' "$(T "/opt/oponlin/setup.sh 执行未成功退出（代码 ${ssh_rc}），已跳过自动收尾。修复或重试后可运行 $0 finish。" "/opt/oponlin/setup.sh exited with code ${ssh_rc}; skipping finalize. Re-run $0 finish after fixing.")" >&2
+        return 1
+      fi
+      if ask_yn "$(T "是否立即执行收尾（关机、弹出安装介质并创建基线快照）？" "Finalize now (shut down, eject media & create Baseline snapshot)?")" Y; then
+        finish_thufur
+      fi
+      return 0
+    fi
+    if (( seen_running == 1 )) && ! thufur_is_running; then
+      printf '\n%s\n' "$(T "检测到虚拟机已关闭，停止等待。后续可随时运行 $0 finish 收尾。" "VM stopped; exiting wait. Run '$0 finish' anytime later.")"
+      return 0
+    fi
+    sleep 5
+    elapsed=$((elapsed + 5))
+    if (( elapsed % 15 == 0 )); then
+      if (( seen_running == 0 )); then
+        printf '\r%s (%dm%02ds)' "$(T "等待在 Thufur 窗口点击启动..." "Waiting for VM start in Thufur...")" "$((elapsed / 60))" "$((elapsed % 60))"
+      else
+        printf '\r%s (%dm%02ds)' "$(T "等待装机完成并开启 SSH..." "Waiting for install & SSH...")" "$((elapsed / 60))" "$((elapsed % 60))"
+      fi
+    fi
+  done
+  printf '\n%s\n' "$(T "等待超时（15 分钟），请检查虚拟机窗口；装完后可随时运行 $0 finish。" "Wait timed out (15m). Check VM window and run '$0 finish' when ready.")"
+}
+
+thufur_ssh_port() {
+  awk -F'=' '/^[[:space:]]*host_port[[:space:]]*=/{gsub(/[^0-9]/,"",$2); print $2; exit}' "$THUFUR_VM_DIR/config.toml" 2>/dev/null || true
+}
+
+ssh_thufur() {
+  local ssh_port
+  if [[ -z "${THUFUR_VM_DIR:-}" || ! -f "$THUFUR_VM_DIR/config.toml" ]]; then
+    echo "Thufur VM not found: ${THUFUR_VM_DIR:-<unset>}" >&2
+    return 1
+  fi
+  ssh_port=$(thufur_ssh_port)
+  if [[ -z "$ssh_port" ]]; then
+    printf '%s\n' "$(T "未在 config.toml 中检测到 SSH 端口映射。" "No SSH port mapping found in config.toml.")" >&2
+    return 1
+  fi
+  if ! thufur_is_running; then
+    printf '%s\n' "$(T "Thufur 虚拟机未运行。" "Thufur VM is not running.")" >&2
+    if [[ -t 0 ]]; then
+      prompt_start_vm thufur "$THUFUR_VM_DIR" use
+      return 0
+    fi
+    return 1
+  fi
+  exec ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -p "$ssh_port" "${LIN_USER:-admin}@127.0.0.1" "$@"
+}
+
 vmware_is_running() {
   [[ -n "${VMWARE_VM_DIR:-}" ]] && ls -d "$VMWARE_VM_DIR"/*.lck >/dev/null 2>&1
 }
