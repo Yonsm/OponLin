@@ -1265,6 +1265,174 @@ thufur_has_media() {
   ls "$THUFUR_VM_DIR/Images"/*.iso "$THUFUR_VM_DIR/Disks/Setup.qcow2" "$THUFUR_VM_DIR/Removable/Setup.img" >/dev/null 2>&1
 }
 
+finish_vmware() {
+  if [[ -z "${VMWARE_VM_DIR:-}" || ! -f "$VMWARE_VM_DIR/Lin.vmx" ]]; then
+    echo "VMware VM not found: ${VMWARE_VM_DIR:-<unset>}" >&2
+    return 1
+  fi
+  local vm_name
+  vm_name=$(basename "${VMWARE_VM_DIR%/}" .vmwarevm)
+  printf '==> %s %s (VMware: %s)\n' "$(T "收口" "Finalizing")" "$vm_name" "$VMWARE_VM_DIR"
+  local vmrun_bin is_running=0
+  vmrun_bin=$(vmware_lib -x vmrun)
+  vmware_is_running && is_running=1
+  if (( is_running == 1 )); then
+    if [[ -n "$vmrun_bin" ]] && ask_yn "$(T "VMware 虚拟机正在运行，是否通过 vmrun 正常关机以继续？" "VM is running. Gracefully shut down via vmrun?")" Y; then
+      "$vmrun_bin" stop "$VMWARE_VM_DIR/Lin.vmx" soft >/dev/null 2>&1 || true
+      printf '%s\n' "$(T "正在等待关机完成..." "Waiting for shutdown...")"
+      local i
+      for i in $(seq 1 30); do
+        if ! vmware_is_running; then is_running=0; break; fi
+        sleep 2
+      done
+    fi
+    if (( is_running == 1 )); then
+      printf '%s %s finish\n' "$(T "虚拟机仍在运行，请先在 Linux 内正常关机后再执行：" "VM still running. Shut down Linux first, then re-run:")" "$0" >&2
+      return 1
+    fi
+  fi
+  if vmware_has_media; then
+    if ask_yn "$(T "是否弹出两张安装光盘（原版 ISO 与引导盘）？" "Eject both install CD/DVD images?")" Y; then
+      python3 - "$VMWARE_VM_DIR/Lin.vmx" << 'PY'
+import re, sys
+p = sys.argv[1]
+with open(p, 'r', encoding='utf-8') as f:
+    s = f.read()
+for dev in ('sata0:1', 'sata0:2'):
+    s = re.sub(rf'(?m)^{re.escape(dev)}\.present\s*=\s*".*"$', f'{dev}.present = "FALSE"', s)
+with open(p, 'w', encoding='utf-8') as f:
+    f.write(s)
+PY
+      printf '%s %s\n' "$(T "已弹出安装光盘：" "Ejected install CDs:")" "$VMWARE_VM_DIR/Lin.vmx"
+    fi
+  else
+    printf '%s\n' "$(T "安装光盘已处于弹出状态，跳过。" "Install CDs already ejected; skipping.")"
+  fi
+  if ! vmware_has_media && [[ -f "$WORK_DIR/vmware-setup.iso" ]]; then
+    if ask_yn "$(T "是否删除中间引导盘 vmware-setup.iso？（原版 ISO 将保留）" "Delete intermediate boot ISO vmware-setup.iso? (original ISO is kept)")" Y; then
+      rm -f "$WORK_DIR/vmware-setup.iso"
+      printf '%s %s\n' "$(T "已删除中间引导盘：" "Deleted intermediate boot ISO:")" "$WORK_DIR/vmware-setup.iso"
+    fi
+  fi
+  local vdisk_mgr vmdk_path="$VMWARE_VM_DIR/Lin.vmdk"
+  vdisk_mgr=$(vmware_lib -x vmware-vdiskmanager)
+  if [[ -n "$vdisk_mgr" && -f "$vmdk_path" ]]; then
+    local sz_before sz_after
+    sz_before=$(du -sh "$VMWARE_VM_DIR" 2>/dev/null | awk '{print $1}')
+    if ask_yn "$(T "是否回收系统盘空洞以缩容（当前虚拟机占 ${sz_before:-未知}，会重写磁盘产生较大读写）？" "Shrink virtual disk to reclaim free space (VM currently ${sz_before:-unknown}; heavy disk I/O)?")" Y; then
+      printf '%s\n' "$(T "正在回收系统盘空洞（vmware-vdiskmanager -k）..." "Shrinking virtual disk (vmware-vdiskmanager -k)...")"
+      if "$vdisk_mgr" -k "$vmdk_path"; then
+        sz_after=$(du -sh "$VMWARE_VM_DIR" 2>/dev/null | awk '{print $1}')
+        printf '%s %s -> %s\n' "$(T "系统盘缩容完成：" "Virtual disk shrunk:")" "${sz_before:-?}" "${sz_after:-?}"
+      else
+        printf '[WARN] %s\n' "$(T "系统盘缩容失败，已保留原磁盘镜像。" "Disk shrink failed; original disk preserved.")" >&2
+      fi
+    fi
+  fi
+  snapshot_vmware
+  printf '%s\n' "$(T "下一步：收尾完成，可直接启动 $(basename "$VMWARE_VM_DIR") 正常使用；后续可随时运行 $0 管理快照与还原。" "Next: finalized. Start $(basename "$VMWARE_VM_DIR") to use; run $0 anytime to snapshot or restore.")"
+}
+
+finish_thufur() {
+  if [[ -z "${THUFUR_VM_DIR:-}" || ! -f "$THUFUR_VM_DIR/config.toml" ]]; then
+    echo "Thufur VM not found: ${THUFUR_VM_DIR:-<unset>}" >&2
+    return 1
+  fi
+  local vm_name ssh_port
+  vm_name=$(basename "${THUFUR_VM_DIR%/}" .thufur)
+  printf '==> %s %s (Thufur: %s)\n' "$(T "收口" "Finalizing")" "$vm_name" "$THUFUR_VM_DIR"
+  local is_running=0
+  thufur_is_running && is_running=1
+  if (( is_running == 1 )); then
+    ssh_port=$(thufur_ssh_port)
+    if [[ -n "$ssh_port" ]]; then
+      local ssh_opts=(-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=5 -p "$ssh_port")
+      local ran_setup=0
+      if ssh "${ssh_opts[@]}" "${LIN_USER:-admin}@127.0.0.1" 'test -x /opt/oponlin/setup.sh && test ! -f /opt/oponlin/.done' 2>/dev/null; then
+        if ask_yn "$(T "检测到尚未运行装后优化 /opt/oponlin/setup.sh，是否现在通过 SSH 远程执行？" "Post-install /opt/oponlin/setup.sh has not been run yet. Run it now via SSH?")" Y; then
+          local lang_flag="--en" ssh_rc=0
+          (( IS_ZH == 1 )) && lang_flag="--zh"
+          ssh -t "${ssh_opts[@]}" "${LIN_USER:-admin}@127.0.0.1" "sudo -E /opt/oponlin/setup.sh ${lang_flag}" || ssh_rc=$?
+          if (( ssh_rc == 0 )); then
+            ran_setup=1
+          elif (( ssh_rc == 255 )) && verify_thufur_setup_reboot "$ssh_port"; then
+            printf '[INFO] %s\n' "$(T "已确认 setup.sh 完成并重启就绪，继续后续收尾流程。" "Confirmed setup.sh completed and VM rebooted; continuing to finalize.")"
+            ran_setup=1
+          else
+            printf '[WARN] %s\n' "$(T "/opt/oponlin/setup.sh 执行未完成或连接中断（代码 ${ssh_rc}），暂不自动关机收尾。" "/opt/oponlin/setup.sh did not complete (code ${ssh_rc}); aborting finalize.")" >&2
+            return 1
+          fi
+        fi
+      fi
+      if (( ran_setup == 0 )) && ask_yn "$(T "是否先通过 SSH 清理旧内核、无用依赖、APT 缓存与临时文件并执行 fstrim？" "Clean old kernels, unused packages, APT cache/temp files, and run fstrim via SSH first?")" Y; then
+        ssh "${ssh_opts[@]}" "${LIN_USER:-admin}@127.0.0.1" \
+          'sudo DEBIAN_FRONTEND=noninteractive apt-get autoremove --purge -y -qq && sudo apt-get clean -qq && sudo rm -rf /var/lib/apt/lists/* /tmp/* /var/tmp/* && (command -v fstrim >/dev/null && sudo fstrim -av >/dev/null 2>&1 || true)' \
+          && printf '%s\n' "$(T "已清理旧内核、缓存与临时文件并完成 fstrim。" "Cleaned old kernels/cache/temp files and ran fstrim.")" \
+          || printf '%s\n' "$(T "SSH 清理失败，继续后续步骤。" "SSH cleanup failed; continuing.")" >&2
+      fi
+      if ask_yn "$(T "虚拟机正在运行，是否通过 SSH 正常关机以继续弹出介质？" "VM is running. Shut down via SSH to eject media?")" Y; then
+        ssh "${ssh_opts[@]}" "${LIN_USER:-admin}@127.0.0.1" 'sudo poweroff' >/dev/null 2>&1 || true
+        printf '%s\n' "$(T "正在等待关机完成..." "Waiting for shutdown...")"
+        local i
+        for i in $(seq 1 30); do
+          if ! thufur_is_running; then is_running=0; break; fi
+          sleep 2
+        done
+      fi
+    fi
+    if (( is_running == 1 )); then
+      printf '%s %s finish\n' "$(T "虚拟机仍在运行，请先在 Linux 内正常关机后再执行：" "VM still running. Shut down Linux first, then re-run:")" "$0" >&2
+      return 1
+    fi
+  fi
+  if thufur_has_media; then
+    if ask_yn "$(T "是否弹出安装 ISO 与引导盘并清理包内镜像副本？" "Eject install ISO & setup disk and delete bundle copies?")" Y; then
+      python3 - "$THUFUR_VM_DIR/config.toml" << 'PY'
+import re, sys
+p = sys.argv[1]
+with open(p, 'r', encoding='utf-8') as f:
+    s = f.read()
+s = re.sub(r'(?m)^media\s*=\s*\[[^\]]*\]$', 'media = ["Disks/Disk.qcow2"]', s, count=1)
+s = re.sub(r'(?m)^removable\s*=\s*".*"\n?', '', s)
+with open(p, 'w', encoding='utf-8') as f:
+    f.write(s)
+PY
+      rm -f "$THUFUR_VM_DIR/Images"/*.iso "$THUFUR_VM_DIR/Disks/Setup.qcow2" "$THUFUR_VM_DIR/Removable/Setup.img"
+      printf '%s %s\n' "$(T "已弹出安装介质：" "Ejected install media:")" "$THUFUR_VM_DIR"
+    fi
+  else
+    printf '%s\n' "$(T "安装介质已处于弹出状态，跳过。" "Install media already ejected; skipping.")"
+  fi
+  if [[ -f "$WORK_DIR/thufur-setup.img" ]]; then
+    if ask_yn "$(T "是否删除外部中间引导盘 thufur-setup.img？（原版 ISO 将保留）" "Delete external intermediate boot disk thufur-setup.img? (original ISO is kept)")" Y; then
+      rm -f "$WORK_DIR/thufur-setup.img"
+      printf '%s %s\n' "$(T "已删除中间引导盘：" "Deleted intermediate boot disk:")" "$WORK_DIR/thufur-setup.img"
+    fi
+  fi
+  local disk_qcow2="$THUFUR_VM_DIR/Disks/Disk.qcow2" qemu_img_bin=""
+  qemu_img_bin=$(command -v qemu-img 2>/dev/null || true)
+  if [[ -f "$disk_qcow2" && -n "$qemu_img_bin" ]]; then
+    local sz_before sz_after tmp_qcow2="$THUFUR_VM_DIR/Disks/Disk.compact.qcow2"
+    sz_before=$(du -h "$disk_qcow2" 2>/dev/null | awk '{print $1}')
+    if ask_yn "$(T "是否回收系统盘空洞以缩容（当前 Disk.qcow2 占 ${sz_before:-未知}，需重写镜像产生较大读写，不启用耗时压缩）？" "Reclaim free space in Disk.qcow2 (currently ${sz_before:-unknown}; rewrites image with heavy I/O, no slow compression)?")" Y; then
+      rm -f "$tmp_qcow2"
+      printf '%s\n' "$(T "正在回收系统盘空洞（qemu-img convert，无压缩）..." "Compacting system disk (qemu-img convert, uncompressed)...")"
+      if "$qemu_img_bin" convert -O qcow2 "$disk_qcow2" "$tmp_qcow2" && [[ -s "$tmp_qcow2" ]]; then
+        mv -f "$tmp_qcow2" "$disk_qcow2"
+        sz_after=$(du -h "$disk_qcow2" 2>/dev/null | awk '{print $1}')
+        printf '%s %s -> %s\n' "$(T "系统盘缩容完成：" "System disk compacted:")" "${sz_before:-?}" "${sz_after:-?}"
+      else
+        rm -f "$tmp_qcow2"
+        printf '[WARN] %s\n' "$(T "系统盘缩容失败，已保留原磁盘镜像。" "Disk compaction failed; original image preserved.")" >&2
+      fi
+    fi
+  elif [[ -f "$disk_qcow2" ]]; then
+    printf '[INFO] %s\n' "$(T "未安装 qemu-img，跳过 Disk.qcow2 缩容（如需回收空洞可先执行 brew install qemu 后重跑 $0 finish）。" "qemu-img not installed; skipping Disk.qcow2 compaction (install via 'brew install qemu' to enable).")"
+  fi
+  snapshot_thufur
+  printf '%s\n' "$(T "下一步：收尾完成，可直接启动 $(basename "$THUFUR_VM_DIR") 正常使用；后续可随时运行 $0 管理快照与还原。" "Next: finalized. Start $(basename "$THUFUR_VM_DIR") to use; run $0 anytime to snapshot or restore.")"
+}
+
 
 print_usage() { printf "%s\n" "Usage: $0 [--fetch] [options]"; }
 if (( DO_FETCH == 1 )); then fetch_debian_netinst "${ARCH:-arm64}"; exit 0; fi
