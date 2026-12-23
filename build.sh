@@ -1024,6 +1024,84 @@ TOMLEOF
   fi
 }
 
+build_disk() {
+  local src_iso img_out="$WORK_DIR/oponlin-auto.img" lin_arch
+  CUR_HOST="${LIN_HOST:-Lin}"
+  pick_src_iso ""
+  src_iso="$CUR_ISO"
+  lin_arch=$(detect_arch "$src_iso" "${VM_ARCH:-auto}" "$CUR_ARCH")
+  [[ "$DO_FETCH" == "1" ]] && fetch_debian_netinst "$lin_arch"
+  [[ "$DO_FETCH" == "1" && -n "$PICKED_ISO" ]] && src_iso="$PICKED_ISO"
+
+  if [[ -z "$src_iso" || ! -f "$src_iso" ]]; then
+    if prompt_fetch_netinst "$lin_arch"; then
+      src_iso="$PICKED_ISO"
+    else
+      printf '%s %s\n' "$(T "未找到原版 Linux ISO：" "Linux ISO not found:")" "${src_iso:-<none>}" >&2
+      printf '%s\n' "$(T "请将原版 Debian ISO 放到当前目录，或运行 ./build.sh disk --fetch 自动拉取。" "Place a Debian ISO in the current directory, or run ./build.sh disk --fetch.")" >&2
+      return 1
+    fi
+  fi
+
+  confirm_vm_config disk || return 0
+  local host_name="$CUR_HOST"
+  echo "==> Building ${host_name} (physical unattended image, ${lin_arch})..."
+  render_stage "$host_name"
+  if ! prepare_unattended_boot "$src_iso" "$lin_arch" full; then
+    printf '%s\n' "$(T "物理机无人值守镜像需要官方 Debian netinst ISO。" "Physical unattended image requires an official Debian netinst ISO.")" >&2
+    return 1
+  fi
+  make_fat_img "$STAGE" "$img_out" OPONLIN 48
+  printf '%s\n' "$(T "已生成完整无人值守安装盘：$(basename "$img_out")。" "Generated full unattended installer image: $(basename "$img_out").")"
+  printf '%s\n' "$(T "下一步：" "Next steps:")"
+  printf '  1. %s\n' "$(T "写入 1 张 U 盘（或挂载后把全部文件拷到目标机 FAT32 分区根目录）" "Flash to 1 USB drive (or copy all files to a FAT32 partition root)")"
+  printf '  2. %s\n' "$(T "目标机 UEFI 启动，自动装完并重启" "Boot target machine via UEFI for unattended install & reboot")"
+  printf '  3. %s\n' "$(T "首次登录自动运行 /opt/oponlin/setup.sh" "First login auto-runs /opt/oponlin/setup.sh")"
+  prompt_flash_usb "$img_out"
+}
+
+prompt_flash_usb() {
+  local img_path="$1" devs=() names=() sizes=() d info name size i pick idx target confirm
+  [[ -t 0 && -f "$img_path" ]] || return 0
+  while IFS= read -r d; do
+    [[ -n "$d" ]] && devs+=("$d")
+  done < <(diskutil list external physical 2>/dev/null | awk '/^\/dev\/disk[0-9]+/{sub("^/dev/","",$1); print $1}')
+  (( ${#devs[@]} == 0 )) && return 0
+  printf '%s\n' "$(T "检测到外置物理 U 盘：" "Detected external physical USB drive(s):")"
+  for (( i=0; i<${#devs[@]}; i++ )); do
+    info=$(diskutil info "/dev/${devs[i]}" 2>/dev/null || true)
+    name=$(printf '%s\n' "$info" | awk -F': *' '/Device \/ Media Name/{print $2; exit}')
+    size=$(printf '%s\n' "$info" | awk -F': *' '/Disk Size/{print $2; exit}')
+    names+=("${name:-USB}")
+    sizes+=("${size:-?}")
+    printf '  [%d] /dev/%s  %s (%s)\n' "$((i+1))" "${devs[i]}" "${names[i]}" "${sizes[i]}"
+  done
+  ask_yn "$(T "是否直接将 $(basename "$img_path") 写入上述外置 U 盘？（将清空所选 U 盘）" "Flash $(basename "$img_path") directly to one of the USB drive(s) above? (erases selected drive)")" N || return 0
+  if (( ${#devs[@]} == 1 )); then
+    idx=0
+  else
+    read -r -p "$(T "请选择要写入的 U 盘编号 [1-${#devs[@]}]: " "Select USB drive [1-${#devs[@]}]: ")" pick || return 0
+    if ! [[ "$pick" =~ ^[0-9]+$ ]] || (( pick < 1 || pick > ${#devs[@]} )); then
+      printf '%s %s\n' "$(T "无效选择：" "Invalid choice:")" "$pick" >&2
+      return 0
+    fi
+    idx=$((pick - 1))
+  fi
+  target="${devs[idx]}"
+  read -r -p "$(T "确认清空并写入 /dev/${target}（${names[idx]}，${sizes[idx]}）？输入 WIPE 继续: " "Confirm wiping and flashing /dev/${target} (${names[idx]}, ${sizes[idx]})? Type WIPE to continue: ")" confirm || return 0
+  if [[ "$confirm" != "WIPE" ]]; then
+    printf '%s\n' "$(T "已取消写盘。" "USB flash cancelled.")"
+    return 0
+  fi
+  diskutil unmountDisk "/dev/$target" >/dev/null
+  local dd_opts=()
+  dd if=/dev/null of=/dev/null status=progress 2>/dev/null && dd_opts=(status=progress)
+  sudo dd if="$img_path" of="/dev/r${target}" bs=4m ${dd_opts[@]+"${dd_opts[@]}"}
+  sync
+  diskutil eject "/dev/$target" >/dev/null 2>&1 || true
+  printf '%s /dev/%s\n' "$(T "已写入并安全弹出 U 盘：" "Flashed and safely ejected USB drive:")" "$target"
+}
+
 ask_yn() {
   local prompt="$1" default="${2:-Y}" ans
   if [[ "$default" == "Y" ]]; then
