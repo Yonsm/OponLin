@@ -1356,6 +1356,163 @@ snapshot_thufur() {
   fi
 }
 
+restore_vmware() {
+  local target_name="${1:-}" vmrun_bin snaps=() line i pick
+  if [[ -z "${VMWARE_VM_DIR:-}" || ! -f "$VMWARE_VM_DIR/Lin.vmx" ]]; then
+    echo "VMware VM not found: ${VMWARE_VM_DIR:-<unset>}" >&2; return 1
+  fi
+  if vmware_is_running; then
+    printf '%s\n' "$(T "VMware 虚拟机正在运行，请先关机后再还原快照。" "VMware VM is running; shut it down before restoring.")" >&2
+    return 1
+  fi
+  vmrun_bin=$(vmware_lib -x vmrun)
+  if [[ -z "$vmrun_bin" ]]; then
+    printf '%s\n' "$(T "未检测到 vmrun，请在 VMware Fusion 中手动还原快照。" "vmrun not found; please restore in VMware Fusion.")" >&2
+    return 1
+  fi
+  while IFS= read -r line; do
+    [[ -n "$line" ]] && snaps+=("$line")
+  done < <("$vmrun_bin" listSnapshots "$VMWARE_VM_DIR/Lin.vmx" 2>/dev/null | tail -n +2)
+  if (( ${#snaps[@]} == 0 )); then
+    printf '%s\n' "$(T "未找到可还原的 VMware 快照。" "No VMware snapshots found.")" >&2
+    return 1
+  fi
+  if [[ -z "$target_name" ]]; then
+    if (( ${#snaps[@]} == 1 )); then
+      target_name="${snaps[0]}"
+    elif [[ ! -t 0 ]]; then
+      printf '%s\n' "$(T "存在多个快照，非交互模式请指定快照名：$0 restore vmware <快照名>" "Multiple snapshots found; specify name: $0 restore vmware <name>")" >&2
+      return 1
+    else
+      printf '%s\n' "$(T "检测到 $(basename "$VMWARE_VM_DIR") 的可用快照：" "Available snapshots for $(basename "$VMWARE_VM_DIR"):")"
+      for (( i=0; i<${#snaps[@]}; i++ )); do printf '  [%d] %s\n' "$((i+1))" "${snaps[i]}"; done
+      read -r -p "$(T "请选择要还原的快照 [默认 1]: " "Select snapshot to restore [default 1]: ")" pick || return 1
+      pick="${pick:-1}"
+      if ! [[ "$pick" =~ ^[0-9]+$ ]] || (( pick < 1 || pick > ${#snaps[@]} )); then
+        printf '%s %s\n' "$(T "无效选择：" "Invalid choice:")" "$pick" >&2; return 1
+      fi
+      target_name="${snaps[pick-1]}"
+    fi
+  fi
+  if ask_yn "$(T "确认将 $(basename "$VMWARE_VM_DIR") 还原到快照「${target_name}」？当前未保存更改将丢失" "Restore $(basename "$VMWARE_VM_DIR") to snapshot '${target_name}'? Current changes will be lost")" N; then
+    "$vmrun_bin" revertToSnapshot "$VMWARE_VM_DIR/Lin.vmx" "$target_name"
+    printf '%s %s\n' "$(T "已还原到快照：" "Restored to snapshot:")" "$target_name"
+    printf '%s\n' "$(T "下一步：原快照已保留，可直接启动 $(basename "$VMWARE_VM_DIR") 继续使用。" "Next: snapshot kept intact; start $(basename "$VMWARE_VM_DIR") to continue.")"
+    prompt_start_vm vmware "$VMWARE_VM_DIR" use
+  fi
+}
+
+restore_thufur() {
+  local target_name="${1:-}" thufur_bin
+  if [[ -z "${THUFUR_VM_DIR:-}" || ! -f "$THUFUR_VM_DIR/config.toml" ]]; then
+    echo "Thufur VM not found: ${THUFUR_VM_DIR:-<unset>}" >&2; return 1
+  fi
+  if thufur_is_running; then
+    printf '%s\n' "$(T "Thufur 虚拟机正在运行，请先关机后再还原快照。" "Thufur VM is running; shut it down before restoring.")" >&2
+    return 1
+  fi
+  thufur_bin=$(thufur_cli)
+  if [[ -n "$thufur_bin" ]]; then
+    local snaps=() line i pick
+    while IFS= read -r line; do
+      [[ -n "$line" ]] && snaps+=("$line")
+    done < <("$thufur_bin" snapshot list "$THUFUR_VM_DIR" 2>/dev/null | awk 'NF{print $1}')
+    if (( ${#snaps[@]} == 0 )); then
+      printf '%s\n' "$(T "未找到可还原的 Thufur 快照。" "No Thufur snapshots found.")" >&2
+      return 1
+    fi
+    if [[ -z "$target_name" ]]; then
+      if (( ${#snaps[@]} == 1 )); then
+        target_name="${snaps[0]}"
+      elif [[ ! -t 0 ]]; then
+        printf '%s\n' "$(T "存在多个快照，非交互模式请指定快照名：$0 restore thufur <快照名>" "Multiple snapshots found; specify name: $0 restore thufur <name>")" >&2
+        return 1
+      else
+        printf '%s\n' "$(T "检测到 $(basename "$THUFUR_VM_DIR") 的可用快照：" "Available snapshots for $(basename "$THUFUR_VM_DIR"):")"
+        for (( i=0; i<${#snaps[@]}; i++ )); do printf '  [%d] %s\n' "$((i+1))" "${snaps[i]}"; done
+        read -r -p "$(T "请选择要还原的快照 [默认 1]: " "Select snapshot to restore [default 1]: ")" pick || return 1
+        pick="${pick:-1}"
+        if ! [[ "$pick" =~ ^[0-9]+$ ]] || (( pick < 1 || pick > ${#snaps[@]} )); then
+          printf '%s %s\n' "$(T "无效选择：" "Invalid choice:")" "$pick" >&2; return 1
+        fi
+        target_name="${snaps[pick-1]}"
+      fi
+    fi
+    if ask_yn "$(T "确认将 $(basename "$THUFUR_VM_DIR") 还原到快照「${target_name}」？当前未保存更改将丢失" "Restore $(basename "$THUFUR_VM_DIR") to snapshot '${target_name}'? Current changes will be lost")" N; then
+      "$thufur_bin" snapshot apply "$THUFUR_VM_DIR" "$target_name"
+      printf '%s %s\n' "$(T "已还原到快照：" "Restored to snapshot:")" "$target_name"
+      printf '%s\n' "$(T "下一步：原快照已保留，可直接启动 $(basename "$THUFUR_VM_DIR") 继续使用。" "Next: snapshot kept intact; start $(basename "$THUFUR_VM_DIR") to continue.")"
+      prompt_start_vm thufur "$THUFUR_VM_DIR" use
+    fi
+    return 0
+  fi
+
+  local snap_base="${THUFUR_VM_DIR%/}" snap_dir="" snaps=() d i pick snap_hint tmp_restore
+  snap_base="${snap_base%.thufur}"
+  if [[ -n "$target_name" ]]; then
+    if [[ -d "$target_name" && -f "$target_name/config.toml" ]]; then
+      snap_dir="$target_name"
+    elif [[ -d "${snap_base}-${target_name}.thufur" ]]; then
+      snap_dir="${snap_base}-${target_name}.thufur"
+    else
+      printf '%s %s\n' "$(T "未找到指定快照备份：" "Snapshot backup not found:")" "$target_name" >&2
+      return 1
+    fi
+  else
+    shopt -s nullglob
+    for d in "${snap_base}"-*.thufur; do
+      [[ -f "$d/config.toml" ]] && snaps+=("$d")
+    done
+    shopt -u nullglob
+    if (( ${#snaps[@]} == 0 )); then
+      printf '%s\n' "$(T "未找到快照备份目录（如 $(basename "${snap_base}-Baseline.thufur")）。" "No snapshot backups found (e.g. $(basename "${snap_base}-Baseline.thufur")).")" >&2
+      return 1
+    elif (( ${#snaps[@]} == 1 )); then
+      snap_dir="${snaps[0]}"
+    elif [[ ! -t 0 ]]; then
+      printf '%s\n' "$(T "存在多个快照备份，非交互模式请指定名称：$0 restore thufur <名称>" "Multiple snapshot backups found; specify name: $0 restore thufur <name>")" >&2
+      return 1
+    else
+      printf '%s\n' "$(T "检测到 $(basename "$THUFUR_VM_DIR") 的可用快照备份：" "Available snapshot backups for $(basename "$THUFUR_VM_DIR"):")"
+      for (( i=0; i<${#snaps[@]}; i++ )); do printf '  [%d] %s\n' "$((i+1))" "$(basename "${snaps[i]}")"; done
+      read -r -p "$(T "请选择要还原的快照 [默认 1]: " "Select snapshot to restore [default 1]: ")" pick || return 1
+      pick="${pick:-1}"
+      if ! [[ "$pick" =~ ^[0-9]+$ ]] || (( pick < 1 || pick > ${#snaps[@]} )); then
+        printf '%s %s\n' "$(T "无效选择：" "Invalid choice:")" "$pick" >&2; return 1
+      fi
+      snap_dir="${snaps[pick-1]}"
+    fi
+  fi
+  if df -T apfs "$THUFUR_VM_DIR" >/dev/null 2>&1; then
+    snap_hint=$(T "APFS 零拷贝，原快照保留" "APFS zero-copy, snapshot kept")
+  else
+    snap_hint=$(T "整包复制，原快照保留" "full copy, snapshot kept")
+  fi
+  if ask_yn "$(T "确认用 $(basename "$snap_dir") 覆盖还原 $(basename "$THUFUR_VM_DIR")（${snap_hint}）？当前更改将丢失" "Overwrite $(basename "$THUFUR_VM_DIR") from $(basename "$snap_dir") (${snap_hint})? Current changes will be lost")" N; then
+    tmp_restore="${THUFUR_VM_DIR%/}.restoring.$$"
+    local old_bak="${THUFUR_VM_DIR%/}.old.$$"
+    rm -rf "$tmp_restore" "$old_bak"
+    if (cp -c -R "$snap_dir" "$tmp_restore" 2>/dev/null || { rm -rf "$tmp_restore" && cp -R "$snap_dir" "$tmp_restore"; }); then
+      rm -f "$tmp_restore/.lock"
+      if mv "$THUFUR_VM_DIR" "$old_bak" && mv "$tmp_restore" "$THUFUR_VM_DIR"; then
+        rm -rf "$old_bak"
+        printf '%s %s <- %s\n' "$(T "已还原虚拟机：" "Restored VM:")" "$THUFUR_VM_DIR" "$(basename "$snap_dir")"
+        printf '%s\n' "$(T "下一步：原快照已保留，可直接启动 $(basename "$THUFUR_VM_DIR") 继续使用。" "Next: snapshot kept intact; start $(basename "$THUFUR_VM_DIR") to continue.")"
+        prompt_start_vm thufur "$THUFUR_VM_DIR" use
+      else
+        [[ -d "$old_bak" && ! -e "$THUFUR_VM_DIR" ]] && mv "$old_bak" "$THUFUR_VM_DIR"
+        rm -rf "$tmp_restore"
+        printf '[WARN] %s\n' "$(T "还原切换失败，原虚拟机已保留。" "Restore swap failed; original VM preserved.")" >&2
+        return 1
+      fi
+    else
+      rm -rf "$tmp_restore"
+      printf '[WARN] %s\n' "$(T "还原失败，原虚拟机未改动。" "Restore failed; original VM untouched.")" >&2
+      return 1
+    fi
+  fi
+}
+
 finish_vmware() {
   if [[ -z "${VMWARE_VM_DIR:-}" || ! -f "$VMWARE_VM_DIR/Lin.vmx" ]]; then
     echo "VMware VM not found: ${VMWARE_VM_DIR:-<unset>}" >&2
