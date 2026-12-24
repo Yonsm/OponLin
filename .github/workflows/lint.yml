@@ -1,0 +1,46 @@
+name: Lint
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Bash syntax check
+        run: bash -n setup.sh build.sh
+      - name: ShellCheck
+        run: shellcheck -S warning setup.sh build.sh
+      - name: Validate files, encodings, and preseed placeholders
+        run: |
+          python3 - << 'PY'
+          import os
+          import re
+
+          key_files = (
+              '.gitignore',
+              'README.md',
+              'build.sh',
+              'preseed.cfg',
+              'setup.sh',
+          )
+          for name in key_files:
+              assert os.path.isfile(name) and os.path.getsize(name) > 0, f'{name}: missing or empty'
+
+          for name in ('build.sh', 'setup.sh', 'preseed.cfg'):
+              data = open(name, 'rb').read()
+              assert not data.startswith(b'\xef\xbb\xbf'), f'{name}: unexpected UTF-8 BOM'
+              data.decode('utf-8')
+              assert b'\r' not in data, f'{name}: unexpected CR line ending'
+
+          preseed_raw = open('preseed.cfg', 'r', encoding='utf-8').read()
+          placeholders = set(re.findall(r'__[A-Z0-9_]+__', preseed_raw))
+          build_text = open('build.sh', 'r', encoding='utf-8').read()
+          missing_in_build = sorted(p for p in placeholders if p not in build_text)
+          assert not missing_in_build, f'placeholders missing in build.sh: {missing_in_build}'
+
+          print(f'All checks passed ({len(key_files)} key files, {len(placeholders)} placeholders)')
+          PY
