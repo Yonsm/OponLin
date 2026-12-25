@@ -689,9 +689,15 @@ for _ in $(seq 1 30); do
 done
 [[ -s "$RC" ]] || exit 0
 systemctl --user stop plasma-plasmashell.service >/dev/null 2>&1 || true
-sleep 1
+kquitapp6 plasmashell >/dev/null 2>&1 || true
+for _ in $(seq 1 20); do
+  pgrep -u "$USER" -x plasmashell >/dev/null 2>&1 || break
+  sleep 0.5
+done
+pkill -u "$USER" -x plasmashell >/dev/null 2>&1 || true
+sleep 0.5
 python3 - "$RC" << 'PY'
-import re, sys
+import os, re, sys
 p = sys.argv[1]
 s = open(p, 'r', encoding='utf-8').read()
 def upsert(text, sec, kv):
@@ -702,15 +708,24 @@ def upsert(text, sec, kv):
         return text.rstrip('\n') + f'\n\n{sec}\n{kv}\n'
     body = re.sub(rf'(?m)^{re.escape(k)}=.*', kv, m.group(2)) if re.search(rf'(?m)^{re.escape(k)}=', m.group(2)) else m.group(2).rstrip('\n') + f'\n{kv}'
     return text[:m.start()] + m.group(1) + body + text[m.end():]
-for m in re.finditer(r'(?m)^\[Containments\]\[(\d+)\]\n(.*?)(?=\n\[|\Z)', s, re.S):
+for m in list(re.finditer(r'(?m)^\[Containments\]\[(\d+)\]\n(.*?)(?=\n\[|\Z)', s, re.S)):
     if 'plugin=org.kde.plasma.folder' in m.group(2) or 'plugin=org.kde.desktopcontainment' in m.group(2):
         cid = m.group(1)
         s = upsert(s, f'[Containments][{cid}]', 'wallpaperplugin=org.kde.color')
-        s = upsert(s, f'[Containments][{cid}][Wallpaper][org.kde.color][General]', 'Color=58,110,165')
+        s = upsert(s, f'[Containments][{cid}][Wallpaper][org.kde.color][General]', 'Color=29,153,243')
+candidates = [
+    'systemsettings.desktop',
+    'org.kde.dolphin.desktop',
+    'org.kde.konsole.desktop',
+    'chromium.desktop',
+]
+launchers = [f'applications:{f}' for f in candidates if os.path.exists(f'/usr/share/applications/{f}')]
+if not any('chromium' in x for x in launchers):
+    launchers.append('preferred://browser')
 m = re.search(r'(?m)^\[Containments\]\[(\d+)\]\[Applets\]\[(\d+)\]\n(?:[^\[]*?)plugin=org\.kde\.plasma\.icontasks\b', s)
 if m:
     s = upsert(s, f'[Containments][{m.group(1)}][Applets][{m.group(2)}][Configuration][General]',
-               'launchers=applications:systemsettings.desktop,applications:org.kde.dolphin.desktop,applications:org.kde.konsole.desktop,preferred://browser')
+               'launchers=' + ','.join(launchers))
 open(p, 'w', encoding='utf-8').write(s)
 PY
 rm -f "$HOME/.config/autostart/oponlin-wallpaper.desktop"

@@ -65,7 +65,7 @@
 
 配置优先级：**命令行环境变量 > 脚本内置默认**。
 
-- **默认装后改动**：免密 `sudo` 与 SSH 公钥、常用 CLI 工具、BBR/fq 内核调优、限制 journald 日志、禁用蓝牙/打印等后台服务；虚拟机额外默认安装 **KDE Plasma + 150% 缩放 + 纯蓝壁纸 `#3A6EA5` + 中文/Fcitx5 + Chromium + 自动登录 + 虚拟机工具**并禁用自动更新，物理机默认无桌面。所有开关均支持交互调整或用 `OPT_*` 环境变量预设。
+- **默认装后改动**：免密 `sudo` 与 SSH 公钥、常用 CLI 工具、BBR/fq 内核调优、限制 journald 日志、禁用蓝牙/打印等后台服务；虚拟机额外默认安装 **KDE Plasma + 150% 缩放 + KDE 默认纯蓝壁纸 `#1D99F3` + 中文/Fcitx5 + Chromium + 自动登录 + 虚拟机工具**并禁用自动更新，物理机默认无桌面。所有开关均支持交互调整或用 `OPT_*` 环境变量预设。
 - **核心变量**：`LIN_HOST`（默认 `Lin`）、`LIN_USER`（默认 `admin`）、`LIN_PASS`（默认 `12345678`）、`LIN_NAME`（用户全名，默认同 `LIN_USER`）、`LIN_TZ`（默认 `Asia/Shanghai`）、`LIN_MIRROR`（APT 镜像）、`LIN_CD_MIRROR`（ISO 下载镜像）。
 - **构建变量**：`SRC_ISO`、`LIN_ISO_DIR`、`SSH_KEYS`（默认 `~/.ssh/authorized_keys`）、`VM_DIR`、`VM_CPUS`、`VM_MEM_MB`、`VM_DISK_GB`（默认 `60`）、`SSH_PORT`（Thufur 默认 `2223`）、`VM_ARCH`。
 - **示例**：
