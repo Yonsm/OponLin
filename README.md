@@ -8,7 +8,7 @@
 
 ## 一、虚拟机怎么装（macOS：首选 [Thufur](https://github.com/zhs852/thufur)，兼容 VMware Fusion）
 
-> **强烈推荐 [Thufur](https://github.com/zhs852/thufur)**：轻量开源的 macOS 原生虚拟机，采用纯文本 `config.toml` 与单目录包结构，配合本脚本支持 SSH 直连、自动等装完一条龙优化及 APFS 秒级零拷贝快照。
+> **强烈推荐 [Thufur](https://github.com/zhs852/thufur)**：轻量开源的 macOS 原生虚拟机，采用纯文本 `config.toml` 与单目录包结构，配合本脚本支持 SSH 直连、自动等装完一条龙优化及原生快照。
 
 ### 一）一键建机并开机
 
@@ -89,7 +89,7 @@
 ./build.sh --fetch --cn                   # 清华源下载最新官方 Debian netinst ISO + 官方 SHA256 校验
 ```
 
-> **Thufur 快照机制**：有 `thufur` CLI 时走 QCOW2 内部快照；使用 Thufur App 时在 APFS 卷上走 `cp -c -R` 秒级零拷贝克隆（如 `Lin-Baseline.thufur`），非 APFS 卷自动回退整包复制，还原采用两段式原子切换且保留原快照。
+> **Thufur 快照机制**：统一使用 Thufur 1.0+ 原生磁盘与配置快照——安装独立 `thufur` CLI 时由脚本直接调用 `thufur snapshot create/restore`；仅安装 macOS `Thufur.app` 时请在应用的快照面板中操作。
 
 **`./setup.sh`**（支持 `-y`/`--yes`、`--zh`/`--en`）：
 `OPT_SUDO`、`OPT_SSH_KEYONLY`、`OPT_BASE`、`OPT_MIRROR`、`OPT_SYSCTL`、`OPT_NOSLEEP`、`OPT_JOURNAL`、`OPT_BLOAT`、`OPT_FLASH`、`OPT_OVERLAY`、`OPT_BRIDGE`、`OPT_DESKTOP`（`none/kde/gnome/xfce/lxqt/cinnamon/mate/budgie`）、`OPT_AUTOLOGIN`、`OPT_GUI_ZH`、`OPT_BROWSER`、`OPT_VMTOOLS`、`OPT_NO_UU`、`OPT_UFW`、`OPT_CONTAINER`（`none/docker/podman`）、`OPT_UPGRADE`。

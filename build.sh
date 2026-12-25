@@ -1293,7 +1293,7 @@ snapshot_vmware() {
 }
 
 snapshot_thufur() {
-  local custom_name="${1:-}" thufur_bin
+  local custom_name="${1:-}" thufur_bin snap_name
   if [[ -z "${THUFUR_VM_DIR:-}" || ! -f "$THUFUR_VM_DIR/config.toml" ]]; then
     echo "Thufur VM not found: ${THUFUR_VM_DIR:-<unset>}" >&2; return 1
   fi
@@ -1302,55 +1302,22 @@ snapshot_thufur() {
     return 1
   fi
   thufur_bin=$(thufur_cli)
-  if [[ -n "$thufur_bin" ]]; then
-    local snap_name="${custom_name:-Baseline}"
-    if [[ -z "$custom_name" ]] && "$thufur_bin" snapshot list "$THUFUR_VM_DIR" 2>/dev/null | awk -F'	' '$NF == "Baseline" { found=1 } END { exit !found }'; then
-      snap_name="Snap-$(date +%Y%m%d-%H%M%S)"
-    fi
-    if ask_yn "$(T "是否为 $(basename "$THUFUR_VM_DIR") 创建快照（${snap_name}）？" "Create snapshot (${snap_name}) for $(basename "$THUFUR_VM_DIR")?")" Y; then
-      if "$thufur_bin" snapshot create "$THUFUR_VM_DIR" "$snap_name"; then
-        printf '%s %s\n' "$(T "已创建快照：" "Created snapshot:")" "$snap_name"
-        if [[ "${FUNCNAME[1]:-}" != finish_* ]]; then
-          printf '%s\n' "$(T "下一步：可直接启动 $(basename "$THUFUR_VM_DIR") 使用；需要回滚时先关机再运行 $0 restore。" "Next: start $(basename "$THUFUR_VM_DIR") as usual; to roll back later, shut down and run $0 restore.")"
-        fi
-      else
-        printf '[WARN] %s\n' "$(T "自动创建快照失败，请稍后重试或手动备份虚拟机目录。" "Snapshot failed; retry later or back up the VM bundle manually.")" >&2
-      fi
-    fi
+  if [[ -z "$thufur_bin" ]]; then
+    printf '%s\n' "$(T "未检测到独立 thufur CLI，请在 Thufur 应用的快照面板中手动创建快照。" "Standalone thufur CLI not found; please create a snapshot in the Thufur app's Snapshots panel.")"
     return 0
   fi
-  local snap_base="${THUFUR_VM_DIR%/}" snap_dir snap_name snap_hint
-  snap_base="${snap_base%.thufur}"
-  if [[ -n "$custom_name" ]]; then
-    if [[ "$custom_name" == */* || "$custom_name" == *..* ]]; then
-      printf '%s %s\n' "$(T "无效快照名（不能包含 / 或 ..）：" "Invalid snapshot name (cannot contain / or ..):")" "$custom_name" >&2
-      return 1
-    fi
-    snap_dir="${snap_base}-${custom_name}.thufur"
-  else
-    snap_dir="${snap_base}-Baseline.thufur"
-    [[ -e "$snap_dir" ]] && snap_dir="${snap_base}-$(date +%Y%m%d-%H%M%S).thufur"
+  snap_name="${custom_name:-Baseline}"
+  if [[ -z "$custom_name" ]] && "$thufur_bin" snapshot list "$THUFUR_VM_DIR" 2>/dev/null | awk -F'	' '$NF == "Baseline" { found=1 } END { exit !found }'; then
+    snap_name="Snap-$(date +%Y%m%d-%H%M%S)"
   fi
-  if [[ -e "$snap_dir" ]]; then
-    printf '%s %s\n' "$(T "快照目录已存在：" "Snapshot already exists:")" "$snap_dir" >&2
-    return 1
-  fi
-  snap_name=$(basename "$snap_dir")
-  if df -T apfs "$THUFUR_VM_DIR" >/dev/null 2>&1; then
-    snap_hint=$(T "APFS 零拷贝" "APFS zero-copy clone")
-  else
-    snap_hint=$(T "整包复制，非 APFS 卷" "full bundle copy, non-APFS")
-  fi
-  if ask_yn "$(T "是否为 $(basename "$THUFUR_VM_DIR") 创建快照备份（${snap_name}，${snap_hint}）？" "Create snapshot backup for $(basename "$THUFUR_VM_DIR") (${snap_name}, ${snap_hint})?")" Y; then
-    if (cp -c -R "$THUFUR_VM_DIR" "$snap_dir" 2>/dev/null || { rm -rf "$snap_dir" && cp -R "$THUFUR_VM_DIR" "$snap_dir"; }); then
-      rm -f "$snap_dir/.lock"
-      printf '%s %s\n' "$(T "已创建快照备份：" "Created snapshot backup:")" "$snap_dir"
+  if ask_yn "$(T "是否为 $(basename "$THUFUR_VM_DIR") 创建快照（${snap_name}）？" "Create snapshot (${snap_name}) for $(basename "$THUFUR_VM_DIR")?")" Y; then
+    if "$thufur_bin" snapshot create "$THUFUR_VM_DIR" "$snap_name"; then
+      printf '%s %s\n' "$(T "已创建快照：" "Created snapshot:")" "$snap_name"
       if [[ "${FUNCNAME[1]:-}" != finish_* ]]; then
         printf '%s\n' "$(T "下一步：可直接启动 $(basename "$THUFUR_VM_DIR") 使用；需要回滚时先关机再运行 $0 restore。" "Next: start $(basename "$THUFUR_VM_DIR") as usual; to roll back later, shut down and run $0 restore.")"
       fi
     else
-      rm -rf "$snap_dir"
-      printf '[WARN] %s\n' "$(T "快照备份失败。" "Snapshot backup failed.")" >&2
+      printf '[WARN] %s\n' "$(T "创建快照失败，请稍后重试或在 Thufur 应用中手动创建。" "Snapshot failed; retry later or create it in the Thufur app.")" >&2
       return 1
     fi
   fi
@@ -1412,122 +1379,58 @@ restore_thufur() {
     return 1
   fi
   thufur_bin=$(thufur_cli)
-  if [[ -n "$thufur_bin" ]]; then
-    local snap_ids=() snap_labels=() sid sts sname target_id="" target_label="" i pick
-    while IFS=$'\t' read -r sid sts sname; do
-      [[ -z "$sid" && -z "$sname" ]] && continue
-      if [[ -z "$sname" ]]; then
-        sname="$sid"; sts="-"
-      fi
-      if [[ "$sid" != "-" && -n "$sid" ]]; then
-        snap_ids+=("$sid")
-      else
-        snap_ids+=("$sname")
-      fi
-      if [[ "$sts" != "-" && -n "$sts" ]]; then
-        snap_labels+=("${sname} (${sts})")
-      else
-        snap_labels+=("$sname")
-      fi
-    done < <("$thufur_bin" snapshot list "$THUFUR_VM_DIR" 2>/dev/null || true)
-    if (( ${#snap_ids[@]} == 0 )); then
-      printf '%s\n' "$(T "未找到可还原的 Thufur 快照。" "No Thufur snapshots found.")" >&2
-      return 1
-    fi
-    if [[ -z "$target_name" ]]; then
-      if (( ${#snap_ids[@]} == 1 )); then
-        target_id="${snap_ids[0]}"
-        target_label="${snap_labels[0]}"
-      elif [[ ! -t 0 ]]; then
-        printf '%s\n' "$(T "存在多个快照，非交互模式请指定快照名：$0 restore thufur <快照名>" "Multiple snapshots found; specify name: $0 restore thufur <name>")" >&2
-        return 1
-      else
-        printf '%s\n' "$(T "检测到 $(basename "$THUFUR_VM_DIR") 的可用快照：" "Available snapshots for $(basename "$THUFUR_VM_DIR"):")"
-        for (( i=0; i<${#snap_labels[@]}; i++ )); do printf '  [%d] %s\n' "$((i+1))" "${snap_labels[i]}"; done
-        read -r -p "$(T "请选择要还原的快照 [默认 1]: " "Select snapshot to restore [default 1]: ")" pick || return 1
-        pick="${pick:-1}"
-        if ! [[ "$pick" =~ ^[0-9]+$ ]] || (( pick < 1 || pick > ${#snap_ids[@]} )); then
-          printf '%s %s\n' "$(T "无效选择：" "Invalid choice:")" "$pick" >&2; return 1
-        fi
-        target_id="${snap_ids[pick-1]}"
-        target_label="${snap_labels[pick-1]}"
-      fi
-    else
-      target_id="$target_name"
-      target_label="$target_name"
-    fi
-    if ask_yn "$(T "确认将 $(basename "$THUFUR_VM_DIR") 还原到快照「${target_label}」？当前未保存更改将丢失" "Restore $(basename "$THUFUR_VM_DIR") to snapshot '${target_label}'? Current changes will be lost")" N; then
-      "$thufur_bin" snapshot restore "$THUFUR_VM_DIR" "$target_id"
-      printf '%s %s\n' "$(T "已还原到快照：" "Restored to snapshot:")" "$target_label"
-      printf '%s\n' "$(T "下一步：原快照已保留，可直接启动 $(basename "$THUFUR_VM_DIR") 继续使用。" "Next: snapshot kept intact; start $(basename "$THUFUR_VM_DIR") to continue.")"
-      prompt_start_vm thufur "$THUFUR_VM_DIR" use
-    fi
-    return 0
+  if [[ -z "$thufur_bin" ]]; then
+    printf '%s\n' "$(T "未检测到独立 thufur CLI，请在 Thufur 应用的快照面板中手动还原快照。" "Standalone thufur CLI not found; please restore a snapshot in the Thufur app's Snapshots panel.")" >&2
+    return 1
   fi
-
-  local snap_base="${THUFUR_VM_DIR%/}" snap_dir="" snaps=() d i pick snap_hint tmp_restore
-  snap_base="${snap_base%.thufur}"
-  if [[ -n "$target_name" ]]; then
-    if [[ -d "$target_name" && -f "$target_name/config.toml" ]]; then
-      snap_dir="$target_name"
-    elif [[ -d "${snap_base}-${target_name}.thufur" ]]; then
-      snap_dir="${snap_base}-${target_name}.thufur"
-    else
-      printf '%s %s\n' "$(T "未找到指定快照备份：" "Snapshot backup not found:")" "$target_name" >&2
-      return 1
+  local snap_ids=() snap_labels=() sid sts sname target_id="" target_label="" i pick
+  while IFS=$'\t' read -r sid sts sname; do
+    [[ -z "$sid" && -z "$sname" ]] && continue
+    if [[ -z "$sname" ]]; then
+      sname="$sid"; sts="-"
     fi
-  else
-    shopt -s nullglob
-    for d in "${snap_base}"-*.thufur; do
-      [[ -f "$d/config.toml" ]] && snaps+=("$d")
-    done
-    shopt -u nullglob
-    if (( ${#snaps[@]} == 0 )); then
-      printf '%s\n' "$(T "未找到快照备份目录（如 $(basename "${snap_base}-Baseline.thufur")）。" "No snapshot backups found (e.g. $(basename "${snap_base}-Baseline.thufur")).")" >&2
-      return 1
-    elif (( ${#snaps[@]} == 1 )); then
-      snap_dir="${snaps[0]}"
+    if [[ "$sid" != "-" && -n "$sid" ]]; then
+      snap_ids+=("$sid")
+    else
+      snap_ids+=("$sname")
+    fi
+    if [[ "$sts" != "-" && -n "$sts" ]]; then
+      snap_labels+=("${sname} (${sts})")
+    else
+      snap_labels+=("$sname")
+    fi
+  done < <("$thufur_bin" snapshot list "$THUFUR_VM_DIR" 2>/dev/null || true)
+  if (( ${#snap_ids[@]} == 0 )); then
+    printf '%s\n' "$(T "未找到可还原的 Thufur 快照。" "No Thufur snapshots found.")" >&2
+    return 1
+  fi
+  if [[ -z "$target_name" ]]; then
+    if (( ${#snap_ids[@]} == 1 )); then
+      target_id="${snap_ids[0]}"
+      target_label="${snap_labels[0]}"
     elif [[ ! -t 0 ]]; then
-      printf '%s\n' "$(T "存在多个快照备份，非交互模式请指定名称：$0 restore thufur <名称>" "Multiple snapshot backups found; specify name: $0 restore thufur <name>")" >&2
+      printf '%s\n' "$(T "存在多个快照，非交互模式请指定快照名：$0 restore thufur <快照名>" "Multiple snapshots found; specify name: $0 restore thufur <name>")" >&2
       return 1
     else
-      printf '%s\n' "$(T "检测到 $(basename "$THUFUR_VM_DIR") 的可用快照备份：" "Available snapshot backups for $(basename "$THUFUR_VM_DIR"):")"
-      for (( i=0; i<${#snaps[@]}; i++ )); do printf '  [%d] %s\n' "$((i+1))" "$(basename "${snaps[i]}")"; done
+      printf '%s\n' "$(T "检测到 $(basename "$THUFUR_VM_DIR") 的可用快照：" "Available snapshots for $(basename "$THUFUR_VM_DIR"):")"
+      for (( i=0; i<${#snap_labels[@]}; i++ )); do printf '  [%d] %s\n' "$((i+1))" "${snap_labels[i]}"; done
       read -r -p "$(T "请选择要还原的快照 [默认 1]: " "Select snapshot to restore [default 1]: ")" pick || return 1
       pick="${pick:-1}"
-      if ! [[ "$pick" =~ ^[0-9]+$ ]] || (( pick < 1 || pick > ${#snaps[@]} )); then
+      if ! [[ "$pick" =~ ^[0-9]+$ ]] || (( pick < 1 || pick > ${#snap_ids[@]} )); then
         printf '%s %s\n' "$(T "无效选择：" "Invalid choice:")" "$pick" >&2; return 1
       fi
-      snap_dir="${snaps[pick-1]}"
+      target_id="${snap_ids[pick-1]}"
+      target_label="${snap_labels[pick-1]}"
     fi
-  fi
-  if df -T apfs "$THUFUR_VM_DIR" >/dev/null 2>&1; then
-    snap_hint=$(T "APFS 零拷贝，原快照保留" "APFS zero-copy, snapshot kept")
   else
-    snap_hint=$(T "整包复制，原快照保留" "full copy, snapshot kept")
+    target_id="$target_name"
+    target_label="$target_name"
   fi
-  if ask_yn "$(T "确认用 $(basename "$snap_dir") 覆盖还原 $(basename "$THUFUR_VM_DIR")（${snap_hint}）？当前更改将丢失" "Overwrite $(basename "$THUFUR_VM_DIR") from $(basename "$snap_dir") (${snap_hint})? Current changes will be lost")" N; then
-    tmp_restore="${THUFUR_VM_DIR%/}.restoring.$$"
-    local old_bak="${THUFUR_VM_DIR%/}.old.$$"
-    rm -rf "$tmp_restore" "$old_bak"
-    if (cp -c -R "$snap_dir" "$tmp_restore" 2>/dev/null || { rm -rf "$tmp_restore" && cp -R "$snap_dir" "$tmp_restore"; }); then
-      rm -f "$tmp_restore/.lock"
-      if mv "$THUFUR_VM_DIR" "$old_bak" && mv "$tmp_restore" "$THUFUR_VM_DIR"; then
-        rm -rf "$old_bak"
-        printf '%s %s <- %s\n' "$(T "已还原虚拟机：" "Restored VM:")" "$THUFUR_VM_DIR" "$(basename "$snap_dir")"
-        printf '%s\n' "$(T "下一步：原快照已保留，可直接启动 $(basename "$THUFUR_VM_DIR") 继续使用。" "Next: snapshot kept intact; start $(basename "$THUFUR_VM_DIR") to continue.")"
-        prompt_start_vm thufur "$THUFUR_VM_DIR" use
-      else
-        [[ -d "$old_bak" && ! -e "$THUFUR_VM_DIR" ]] && mv "$old_bak" "$THUFUR_VM_DIR"
-        rm -rf "$tmp_restore"
-        printf '[WARN] %s\n' "$(T "还原切换失败，原虚拟机已保留。" "Restore swap failed; original VM preserved.")" >&2
-        return 1
-      fi
-    else
-      rm -rf "$tmp_restore"
-      printf '[WARN] %s\n' "$(T "还原失败，原虚拟机未改动。" "Restore failed; original VM untouched.")" >&2
-      return 1
-    fi
+  if ask_yn "$(T "确认将 $(basename "$THUFUR_VM_DIR") 还原到快照「${target_label}」？当前未保存更改将丢失" "Restore $(basename "$THUFUR_VM_DIR") to snapshot '${target_label}'? Current changes will be lost")" N; then
+    "$thufur_bin" snapshot restore "$THUFUR_VM_DIR" "$target_id"
+    printf '%s %s\n' "$(T "已还原到快照：" "Restored to snapshot:")" "$target_label"
+    printf '%s\n' "$(T "下一步：原快照已保留，可直接启动 $(basename "$THUFUR_VM_DIR") 继续使用。" "Next: snapshot kept intact; start $(basename "$THUFUR_VM_DIR") to continue.")"
+    prompt_start_vm thufur "$THUFUR_VM_DIR" use
   fi
 }
 
@@ -1815,7 +1718,7 @@ $(T "用法: $0 [thufur|vmware|disk|finish|snapshot|restore|ssh] [选项]（macO
   thufur | vmware                  $(T "构建或刷新对应平台的无人值守虚拟机与引导盘" "Build or refresh unattended VM bundle and boot disk")
   disk                             $(T "生成物理机单张完整无人值守安装盘 oponlin-auto.img" "Build single-file unattended image oponlin-auto.img for physical machines")
   finish [thufur|vmware]           $(T "装完收尾：清理、关机、弹出安装介质并创建基线快照" "Finalize after install: clean, shut down, eject media and snapshot")
-  $(T "snapshot [thufur|vmware] [名称]  为已关机虚拟机创建快照（Thufur 无 CLI 时自动 APFS 零拷贝或整包备份）" "snapshot [thufur|vmware] [name]  Snapshot a stopped VM (APFS zero-copy clone or full copy without Thufur CLI)")
+  $(T "snapshot [thufur|vmware] [名称]  为已关机虚拟机创建快照（Thufur 原生快照 / VMware vmrun）" "snapshot [thufur|vmware] [name]  Snapshot a stopped VM (Thufur native snapshot / VMware vmrun)")
   $(T "restore [thufur|vmware] [名称]   将已关机虚拟机还原到指定快照（保留原快照，可反复回滚）" "restore [thufur|vmware] [name]   Restore a stopped VM from a snapshot (keeps snapshot intact)")
   ssh [命令...]                    $(T "免记端口直接 SSH 连接 Thufur 虚拟机" "SSH directly into Thufur VM using its configured port")
   -h | --help                      $(T "显示本帮助信息" "Show this help message")
