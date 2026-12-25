@@ -1304,7 +1304,7 @@ snapshot_thufur() {
   thufur_bin=$(thufur_cli)
   if [[ -n "$thufur_bin" ]]; then
     local snap_name="${custom_name:-Baseline}"
-    if [[ -z "$custom_name" ]] && "$thufur_bin" snapshot list "$THUFUR_VM_DIR" 2>/dev/null | grep -qw "Baseline"; then
+    if [[ -z "$custom_name" ]] && "$thufur_bin" snapshot list "$THUFUR_VM_DIR" 2>/dev/null | awk -F'	' '$NF == "Baseline" { found=1 } END { exit !found }'; then
       snap_name="Snap-$(date +%Y%m%d-%H%M%S)"
     fi
     if ask_yn "$(T "是否为 $(basename "$THUFUR_VM_DIR") 创建快照（${snap_name}）？" "Create snapshot (${snap_name}) for $(basename "$THUFUR_VM_DIR")?")" Y; then
@@ -1413,34 +1413,52 @@ restore_thufur() {
   fi
   thufur_bin=$(thufur_cli)
   if [[ -n "$thufur_bin" ]]; then
-    local snaps=() line i pick
-    while IFS= read -r line; do
-      [[ -n "$line" ]] && snaps+=("$line")
-    done < <("$thufur_bin" snapshot list "$THUFUR_VM_DIR" 2>/dev/null | awk 'NF{print $1}')
-    if (( ${#snaps[@]} == 0 )); then
+    local snap_ids=() snap_labels=() sid sts sname target_id="" target_label="" i pick
+    while IFS=$'\t' read -r sid sts sname; do
+      [[ -z "$sid" && -z "$sname" ]] && continue
+      if [[ -z "$sname" ]]; then
+        sname="$sid"; sts="-"
+      fi
+      if [[ "$sid" != "-" && -n "$sid" ]]; then
+        snap_ids+=("$sid")
+      else
+        snap_ids+=("$sname")
+      fi
+      if [[ "$sts" != "-" && -n "$sts" ]]; then
+        snap_labels+=("${sname} (${sts})")
+      else
+        snap_labels+=("$sname")
+      fi
+    done < <("$thufur_bin" snapshot list "$THUFUR_VM_DIR" 2>/dev/null || true)
+    if (( ${#snap_ids[@]} == 0 )); then
       printf '%s\n' "$(T "未找到可还原的 Thufur 快照。" "No Thufur snapshots found.")" >&2
       return 1
     fi
     if [[ -z "$target_name" ]]; then
-      if (( ${#snaps[@]} == 1 )); then
-        target_name="${snaps[0]}"
+      if (( ${#snap_ids[@]} == 1 )); then
+        target_id="${snap_ids[0]}"
+        target_label="${snap_labels[0]}"
       elif [[ ! -t 0 ]]; then
         printf '%s\n' "$(T "存在多个快照，非交互模式请指定快照名：$0 restore thufur <快照名>" "Multiple snapshots found; specify name: $0 restore thufur <name>")" >&2
         return 1
       else
         printf '%s\n' "$(T "检测到 $(basename "$THUFUR_VM_DIR") 的可用快照：" "Available snapshots for $(basename "$THUFUR_VM_DIR"):")"
-        for (( i=0; i<${#snaps[@]}; i++ )); do printf '  [%d] %s\n' "$((i+1))" "${snaps[i]}"; done
+        for (( i=0; i<${#snap_labels[@]}; i++ )); do printf '  [%d] %s\n' "$((i+1))" "${snap_labels[i]}"; done
         read -r -p "$(T "请选择要还原的快照 [默认 1]: " "Select snapshot to restore [default 1]: ")" pick || return 1
         pick="${pick:-1}"
-        if ! [[ "$pick" =~ ^[0-9]+$ ]] || (( pick < 1 || pick > ${#snaps[@]} )); then
+        if ! [[ "$pick" =~ ^[0-9]+$ ]] || (( pick < 1 || pick > ${#snap_ids[@]} )); then
           printf '%s %s\n' "$(T "无效选择：" "Invalid choice:")" "$pick" >&2; return 1
         fi
-        target_name="${snaps[pick-1]}"
+        target_id="${snap_ids[pick-1]}"
+        target_label="${snap_labels[pick-1]}"
       fi
+    else
+      target_id="$target_name"
+      target_label="$target_name"
     fi
-    if ask_yn "$(T "确认将 $(basename "$THUFUR_VM_DIR") 还原到快照「${target_name}」？当前未保存更改将丢失" "Restore $(basename "$THUFUR_VM_DIR") to snapshot '${target_name}'? Current changes will be lost")" N; then
-      "$thufur_bin" snapshot apply "$THUFUR_VM_DIR" "$target_name"
-      printf '%s %s\n' "$(T "已还原到快照：" "Restored to snapshot:")" "$target_name"
+    if ask_yn "$(T "确认将 $(basename "$THUFUR_VM_DIR") 还原到快照「${target_label}」？当前未保存更改将丢失" "Restore $(basename "$THUFUR_VM_DIR") to snapshot '${target_label}'? Current changes will be lost")" N; then
+      "$thufur_bin" snapshot restore "$THUFUR_VM_DIR" "$target_id"
+      printf '%s %s\n' "$(T "已还原到快照：" "Restored to snapshot:")" "$target_label"
       printf '%s\n' "$(T "下一步：原快照已保留，可直接启动 $(basename "$THUFUR_VM_DIR") 继续使用。" "Next: snapshot kept intact; start $(basename "$THUFUR_VM_DIR") to continue.")"
       prompt_start_vm thufur "$THUFUR_VM_DIR" use
     fi
