@@ -677,7 +677,38 @@ DimDisplayWhenIdle=false
 
 [AC][SuspendAndShutdown]
 AutoSuspendAction=0
+
+[Battery][Display]
+TurnOffDisplayWhenIdle=false
+DimDisplayWhenIdle=false
+
+[Battery][SuspendAndShutdown]
+AutoSuspendAction=0
 EOF
+        if (( IS_VM == 1 )); then
+          mkdir -p /etc/X11/xorg.conf.d /etc/xdg/autostart
+          cat << 'EOF' > /etc/X11/xorg.conf.d/10-no-blank.conf
+Section "ServerFlags"
+    Option "BlankTime" "0"
+    Option "StandbyTime" "0"
+    Option "SuspendTime" "0"
+    Option "OffTime" "0"
+EndSection
+
+Section "Monitor"
+    Identifier "DefaultMonitor"
+    Option "DPMS" "false"
+EndSection
+EOF
+          cat << 'EOF' > /etc/xdg/autostart/oponlin-nodpms.desktop
+[Desktop Entry]
+Type=Application
+Name=OponLin Disable DPMS
+Exec=/bin/sh -c "command -v xset >/dev/null 2>&1 && xset s off s noblank -dpms"
+X-KDE-Autostart-Phase=2
+OnlyShowIn=KDE;
+EOF
+        fi
       fi
       cat << 'EOF' > /opt/oponlin/apply-kde-wallpaper.sh
 #!/usr/bin/env bash
