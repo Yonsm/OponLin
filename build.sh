@@ -1598,8 +1598,12 @@ PY
   elif [[ -f "$disk_qcow2" ]]; then
     printf '[INFO] %s\n' "$(T "未安装 qemu-img，跳过 Disk.qcow2 缩容（如需回收空洞可先执行 brew install qemu 后重跑 $0 finish）。" "qemu-img not installed; skipping Disk.qcow2 compaction (install via 'brew install qemu' to enable).")"
   fi
-  snapshot_thufur
-  printf '%s\n' "$(T "下一步：收尾完成，可直接启动 $(basename "$THUFUR_VM_DIR") 正常使用；后续可随时运行 $0 管理快照与还原。" "Next: finalized. Start $(basename "$THUFUR_VM_DIR") to use; run $0 anytime to snapshot or restore.")"
+  if [[ -n "$(thufur_cli)" ]]; then
+    snapshot_thufur
+    printf '%s\n' "$(T "下一步：收尾完成，可直接启动 $(basename "$THUFUR_VM_DIR") 正常使用；后续可随时运行 $0 管理快照与还原。" "Next: finalized. Start $(basename "$THUFUR_VM_DIR") to use; run $0 anytime to snapshot or restore.")"
+  else
+    printf '%s\n' "$(T "下一步：收尾完成！建议现在在 Thufur 应用的「快照」面板中为 $(basename "$THUFUR_VM_DIR") 创建 Baseline 快照，之后即可开机正常使用。" "Next: finalized! Create a Baseline snapshot for $(basename "$THUFUR_VM_DIR") in the Thufur app's Snapshots panel now, then start it as usual.")"
+  fi
 }
 
 pick_target() {
@@ -1687,25 +1691,36 @@ run_vm_action() {
 }
 
 pick_action() {
-  local vm_names="" pick
-  [[ -n "${THUFUR_VM_DIR:-}" && -f "$THUFUR_VM_DIR/config.toml" ]] && vm_names="$(basename "$THUFUR_VM_DIR")"
+  local vm_names="" pick can_cli_snap=0
+  if [[ -n "${THUFUR_VM_DIR:-}" && -f "$THUFUR_VM_DIR/config.toml" ]]; then
+    vm_names="$(basename "$THUFUR_VM_DIR")"
+    [[ -n "$(thufur_cli)" ]] && can_cli_snap=1
+  fi
   if [[ -n "${VMWARE_VM_DIR:-}" && -f "$VMWARE_VM_DIR/Lin.vmx" ]]; then
     vm_names="${vm_names:+${vm_names} / }$(basename "$VMWARE_VM_DIR")"
+    [[ -n "$(vmware_lib -x vmrun)" ]] && can_cli_snap=1
   fi
   if [[ -z "$vm_names" ]] || [[ ! -t 0 ]]; then pick_target; return; fi
   if thufur_has_media || vmware_has_media; then
-    read -r -p "$(T "检测到虚拟机 ${vm_names}（仍挂载安装介质）：[1] 收尾（清理/关机/弹出/快照）  [2] 构建 / 刷新引导盘 [默认 1]: " "Detected VM ${vm_names} (install media attached): [1] Finish (clean/eject/snapshot)  [2] Build / refresh setup media [default 1]: ")" pick || return 1
+    read -r -p "$(T "检测到虚拟机 ${vm_names}（仍挂载安装介质）：[1] 收尾（清理/关机/弹出）  [2] 构建 / 刷新引导盘 [默认 1]: " "Detected VM ${vm_names} (install media attached): [1] Finish (clean/shutdown/eject)  [2] Build / refresh setup media [default 1]: ")" pick || return 1
     case "${pick:-1}" in
       1) echo "finish" ;;
       2) pick_target ;;
       *) printf '%s %s\n' "$(T "无效选择：" "Invalid choice:")" "$pick" >&2; return 1 ;;
     esac
-  else
+  elif (( can_cli_snap == 1 )); then
     read -r -p "$(T "检测到虚拟机 ${vm_names}（已弹出安装介质）：[1] 创建快照  [2] 还原快照  [3] 构建 / 刷新引导盘 [默认 1]: " "Detected VM ${vm_names} (already finalized): [1] Snapshot  [2] Restore snapshot  [3] Build / refresh setup media [default 1]: ")" pick || return 1
     case "${pick:-1}" in
       1) echo "snapshot" ;;
       2) echo "restore" ;;
       3) pick_target ;;
+      *) printf '%s %s\n' "$(T "无效选择：" "Invalid choice:")" "$pick" >&2; return 1 ;;
+    esac
+  else
+    read -r -p "$(T "检测到虚拟机 ${vm_names}（已收尾；快照与还原请在 Thufur 应用的「快照」面板中操作）：[1] 构建 / 刷新引导盘  [2] 退出 [默认 2]: " "Detected VM ${vm_names} (finalized; manage snapshots in the Thufur app's Snapshots panel): [1] Build / refresh setup media  [2] Exit [default 2]: ")" pick || return 1
+    case "${pick:-2}" in
+      1) pick_target ;;
+      2) echo "quit" ;;
       *) printf '%s %s\n' "$(T "无效选择：" "Invalid choice:")" "$pick" >&2; return 1 ;;
     esac
   fi
@@ -1744,5 +1759,6 @@ case "$TARGET" in
   snapshot) run_vm_action snapshot "${POSITIONAL[1]:-}" "${POSITIONAL[2]:-}" ;;
   restore) run_vm_action restore "${POSITIONAL[1]:-}" "${POSITIONAL[2]:-}" ;;
   ssh) ssh_thufur "${POSITIONAL[@]:1}" ;;
+  quit) exit 0 ;;
   *) print_usage >&2; exit 1 ;;
 esac
